@@ -222,6 +222,32 @@
         </ol>
         <div class="line" style="margin-top:14px"><button class="btn btn-danger btn-sm" id="setUninstall">Quitar del clic derecho y del menú Inicio</button></div>
       </div>
+
+      <div class="share-box" id="shareBox" hidden>
+        <h4><svg class="ic"><use href="icons.svg#i-send"/></svg>Botón «Compartir» de Windows</h4>
+        <p class="muted">Hace que Pásalo salga en la lista de <i>Compartir</i>, junto a WhatsApp, Outlook y Teams.</p>
+        <div id="shareOff">
+          <div class="line" style="margin-top:12px"><button class="btn btn-primary" id="shareInstall">Activar en Compartir</button></div>
+        </div>
+        <div id="shareOn" hidden>
+          <div class="ok-line" style="margin-top:12px"><svg class="ic"><use href="icons.svg#i-circle-check"/></svg>Activado</div>
+          <p class="hint">Prueba: clic derecho en un archivo → <b>Compartir</b> (Windows 11: el icono de Compartir del menú) → <b>Pásalo</b>.</p>
+          <div class="line" style="margin-top:12px"><button class="btn btn-danger btn-sm" id="shareRemove">Quitar de Compartir</button></div>
+        </div>
+        <div class="warn-box" id="shareDev" hidden>
+          <b>Falta un paso en Windows: activar el Modo de programador.</b>
+          <ol class="steps">
+            <li>Pulsa <b>Abrir ajustes de Windows</b>.</li>
+            <li>Activa <b>Modo de programador</b> y acepta el aviso.</li>
+            <li>Vuelve aquí y pulsa <b>Ya lo activé</b>.</li>
+          </ol>
+          <div class="line" style="margin-top:10px">
+            <button class="btn btn-ghost btn-sm" id="shareDevOpen">Abrir ajustes de Windows</button>
+            <button class="btn btn-primary btn-sm" id="shareDevRetry">Ya lo activé</button>
+          </div>
+        </div>
+        <pre class="err-box" id="shareMsg" hidden></pre>
+      </div>
     </div>
 
     <div class="set-sec">

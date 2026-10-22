@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -383,4 +384,23 @@ func TestSnapshotListsAreNeverNull(t *testing.T) {
 			t.Fatalf("la interfaz espera listas vacías, no null: %s", field)
 		}
 	}
+}
+
+func netListenLoopback() (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") }
+
+func itoa(n int) string { return fmt.Sprint(n) }
+
+func post(t *testing.T, url, body, origin string) int {
+	t.Helper()
+	req, _ := http.NewRequest("POST", url, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
 }

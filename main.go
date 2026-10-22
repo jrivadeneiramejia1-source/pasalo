@@ -17,17 +17,11 @@ import (
 )
 
 // version se reemplaza al compilar (-ldflags "-X main.version=...").
-var version = "1.0.0"
+var version = "1.1.0"
 
 const defaultUIPort = 47611
 
 func init() { runtime.LockOSThread() } // la ventana de Windows debe vivir en el hilo principal
-
-type runInfo struct {
-	Port  int    `json:"port"`
-	Token string `json:"token"`
-	PID   int    `json:"pid"`
-}
 
 func main() {
 	var (
@@ -76,7 +70,7 @@ func main() {
 	ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(*uiPort))
 	if err != nil {
 		// ya hay otra copia abierta: le pasamos los archivos y salimos
-		ferr := forwardToPrimary(dataDir, paths)
+		ferr := forwardToPrimary(*uiPort, paths)
 		if ferr == nil {
 			return
 		}
@@ -105,11 +99,6 @@ func main() {
 
 	ui := newUIServer(app, randomID(16))
 	ui.serve(ln)
-	rj := filepath.Join(dataDir, "run.json")
-	b, _ := json.Marshal(runInfo{Port: ui.port, Token: ui.token, PID: os.Getpid()})
-	_ = os.WriteFile(rj, b, 0o600)
-	defer os.Remove(rj)
-
 	url := fmt.Sprintf("http://127.0.0.1:%d/", ui.port)
 	log.Printf("Pásalo %s listo en %s (recibir en el puerto %d)", version, url, app.peerPort)
 	if *headless {
@@ -139,21 +128,28 @@ func setupLog(dir string) {
 	}
 }
 
-// forwardToPrimary entrega los archivos a la copia que ya está abierta.
-func forwardToPrimary(dir string, paths []string) error {
-	var last error = fmt.Errorf("no hay otra copia")
-	for i := 0; i < 25; i++ {
-		raw, err := os.ReadFile(filepath.Join(dir, "run.json"))
+// forwardToPrimary entrega los archivos a la copia que ya está abierta
+// (se la encuentra por el puerto fijo de la interfaz local).
+func forwardToPrimary(port int, paths []string) error {
+	if port <= 0 {
+		return fmt.Errorf("no hay otra copia")
+	}
+	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+	cl := &http.Client{Timeout: 3 * time.Second}
+	var last error
+	for i := 0; i < 8; i++ { // la otra copia puede estar arrancando
+		resp, err := cl.Get(base + "/api/ping")
 		if err == nil {
-			var ri runInfo
-			if err = json.Unmarshal(raw, &ri); err == nil && ri.Port > 0 {
-				allowForeground(ri.PID)
+			var info struct {
+				App string `json:"app"`
+				PID int    `json:"pid"`
+			}
+			_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&info)
+			resp.Body.Close()
+			if info.App == "pasalo" {
+				allowForeground(info.PID)
 				body, _ := json.Marshal(map[string]any{"paths": paths})
-				req, _ := http.NewRequest("POST", fmt.Sprintf("http://127.0.0.1:%d/api/open", ri.Port), bytes.NewReader(body))
-				req.Header.Set("X-Pasalo-Token", ri.Token)
-				req.Header.Set("Content-Type", "application/json")
-				cl := &http.Client{Timeout: 3 * time.Second}
-				resp, err := cl.Do(req)
+				resp, err = cl.Post(base+"/api/open", "application/json", bytes.NewReader(body))
 				if err == nil {
 					resp.Body.Close()
 					if resp.StatusCode == 200 {
@@ -161,12 +157,12 @@ func forwardToPrimary(dir string, paths []string) error {
 					}
 					err = fmt.Errorf("respuesta %d", resp.StatusCode)
 				}
-				last = err
+			} else {
+				err = fmt.Errorf("el puerto lo usa otro programa")
 			}
-		} else {
-			last = err
 		}
-		time.Sleep(200 * time.Millisecond)
+		last = err
+		time.Sleep(250 * time.Millisecond)
 	}
 	return last
 }

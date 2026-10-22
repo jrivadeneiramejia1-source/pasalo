@@ -3,3 +3,5 @@ dist/
 *.log
 *.exe
 /pasalo
+share/bin/
+share/obj/

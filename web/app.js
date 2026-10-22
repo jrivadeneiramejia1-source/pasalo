@@ -441,6 +441,14 @@ function renderSettings() {
     setHidden($("#setWin"), !ig.supported);
     setHidden($("#setNotInstalled"), ig.installed);
     setHidden($("#setInstalled"), !ig.installed);
+    const sh = ig.share || {};
+    setHidden($("#shareBox"), !sh.supported);
+    setHidden($("#shareOff"), !!sh.registered);
+    setHidden($("#shareOn"), !sh.registered);
+    $("#shareInstall").disabled = !!sh.busy;
+    $("#shareRemove").disabled = !!sh.busy;
+    setText($("#shareInstall"), sh.busy ? "Un momento…" : "Activar en Compartir");
+    if (sh.registered) setHidden($("#shareDev"), true);
     const dev = st.device;
     $("#setAbout").innerHTML =
       `Pásalo ${esc(st.version)}<br>` +
@@ -451,6 +459,7 @@ function renderSettings() {
 }
 function openSettings() {
   setHidden($("#ovSettings"), false);
+  act("integration", { action: "share-refresh" });
   $("#setName").value = st.device.name;
   renderSettings();
 }
@@ -539,6 +548,21 @@ function bind() {
   $("#installNow").onclick = (e) => install(e.currentTarget);
   $("#setInstall").onclick = (e) => install(e.currentTarget);
   $("#installLater").onclick = () => { store.set("pasalo.hideInstall", "1"); render(); };
+  const shareInstall = async () => {
+    setHidden($("#shareMsg"), true);
+    try {
+      await api("integration", { action: "share-install" });
+      setHidden($("#shareDev"), true);
+      toast("Listo: Pásalo ya sale en Compartir.", "ok", 6000);
+    } catch (e) {
+      if (e.message === "MODO_PROGRAMADOR") setHidden($("#shareDev"), false);
+      else { const m = $("#shareMsg"); m.textContent = e.message; setHidden(m, false); }
+    }
+  };
+  $("#shareInstall").onclick = shareInstall;
+  $("#shareDevRetry").onclick = shareInstall;
+  $("#shareDevOpen").onclick = () => act("integration", { action: "devsettings" });
+  $("#shareRemove").onclick = async () => { if (await act("integration", { action: "share-uninstall" })) toast("Se quitó de Compartir.", "ok"); };
   $("#setUninstall").onclick = async () => { if (await act("integration", { action: "uninstall" })) toast("Se quitó la integración con Windows.", "ok"); };
 
   // teclado

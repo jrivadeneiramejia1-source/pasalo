@@ -63,9 +63,16 @@ func (u *UIServer) serve(ln net.Listener) {
 	api := func(path string, h http.HandlerFunc) {
 		mux.HandleFunc(path, u.guard(h))
 	}
-	api("GET /api/ping", func(w http.ResponseWriter, r *http.Request) {
+	// ping y open no piden token: los usan el clic derecho y el botón Compartir de
+	// Windows (otro programa) para entregarle archivos a esta ventana. Siguen
+	// limitados a 127.0.0.1 y sin Origin de navegador.
+	local := func(path string, h http.HandlerFunc) {
+		mux.HandleFunc(path, u.guardLocal(h))
+	}
+	local("GET /api/ping", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"app": "pasalo", "pid": os.Getpid(), "version": version})
 	})
+	local("POST /api/open", u.openFromOutside)
 	api("GET /api/state", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, u.app.snapshot()) })
 	api("GET /api/events", u.events)
 	api("POST /api/files/pick", u.pickFiles)
@@ -84,7 +91,6 @@ func (u *UIServer) serve(ln net.Listener) {
 	api("POST /api/reveal", u.reveal)
 	api("POST /api/settings", u.settings)
 	api("POST /api/integration", u.integration)
-	api("POST /api/open", u.openFromOutside)
 	api("POST /api/quit", func(w http.ResponseWriter, r *http.Request) {
 		ok(w)
 		select {
@@ -106,6 +112,28 @@ func ok(w http.ResponseWriter) { writeJSON(w, 200, map[string]bool{"ok": true}) 
 
 func fail(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, errResp{Error: msg})
+}
+
+func (u *UIServer) guardLocal(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !u.hostOK(r) {
+			fail(w, 403, "host no permitido")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		h(w, r)
+	}
+}
+
+func (u *UIServer) hostOK(r *http.Request) bool {
+	host := r.Host
+	if host != fmt.Sprintf("127.0.0.1:%d", u.port) && host != fmt.Sprintf("localhost:%d", u.port) {
+		return false
+	}
+	if o := r.Header.Get("Origin"); o != "" {
+		return false // los navegadores siempre mandan Origin en POST entre sitios
+	}
+	return true
 }
 
 // guard protege la API local: solo con el token y desde 127.0.0.1/localhost
@@ -444,6 +472,14 @@ func (u *UIServer) integration(w http.ResponseWriter, r *http.Request) {
 		err = u.app.installIntegration()
 	case "uninstall":
 		err = u.app.uninstallIntegration()
+	case "share-install":
+		err = u.app.installShare()
+	case "share-uninstall":
+		err = u.app.uninstallShare()
+	case "share-refresh":
+		go u.app.refreshShare()
+	case "devsettings":
+		openDevSettings()
 	default:
 		fail(w, 400, "acción desconocida")
 		return
@@ -461,6 +497,9 @@ func (u *UIServer) openFromOutside(w http.ResponseWriter, r *http.Request) {
 	}
 	if !decode(w, r, &in) {
 		return
+	}
+	if len(in.Paths) > 5000 {
+		in.Paths = in.Paths[:5000]
 	}
 	u.app.openFromOutside(in.Paths)
 	ok(w)

@@ -18,6 +18,19 @@ El que recibe pulsa **Aceptar** (se puede quitar en *Preguntarme antes de recibi
 
 No necesita permisos de administrador. Todo se instala solo para el usuario actual.
 
+### Que salga en el botón «Compartir» de Windows (opcional)
+
+Para que Pásalo aparezca en la lista de *Compartir* (junto a WhatsApp, Outlook, Teams…):
+
+1. **Ajustes → Botón «Compartir» de Windows → Activar en Compartir.**
+2. Si Windows lo pide, activar **Modo de programador** (el botón *Abrir ajustes de Windows* lleva directo) y pulsar *Ya lo activé*.
+3. Probar: clic derecho en un archivo → **Compartir** (en Windows 11 es el icono de Compartir del menú) → **Pásalo**.
+
+Windows solo muestra ahí programas "empaquetados". Pásalo registra un paquete mínimo (`sharepkg/`) cuyo receptor
+(`share/`, C#) toma los archivos que Windows comparte y se los pasa a la ventana de Pásalo.
+Registrar un paquete sin firmar exige el Modo de programador; no se instala nada fuera de tu usuario.
+Para quitarlo: *Quitar de Compartir* en Ajustes.
+
 Si no aparece el otro equipo: escribir su dirección en *¿No aparece? Conéctalo con su dirección*
 (se ve en la pantalla Recibir del otro equipo).
 
@@ -36,12 +49,13 @@ Si no aparece el otro equipo: escribir su dirección en *¿No aparece? Conéctal
 | Transferencia | HTTPS (TLS 1.2+) en el puerto TCP 47625 (o el siguiente libre hasta 47634), certificado propio por equipo. Se compara la huella anunciada en la búsqueda. |
 | Seguridad al recibir | Solo acepta si está en modo **Recibir**; por defecto pide confirmación; ignora rutas con `..`, nombres reservados de Windows y nunca pisa archivos (agrega ` (1)`). |
 | Interfaz | Página local en `127.0.0.1:47611` con token; la ventana es WebView2. Nada de la interfaz sale del equipo. |
-| Una sola ventana | Si ya está abierto, el clic derecho le manda los archivos a esa ventana. |
+| Una sola ventana | Si ya está abierto, el clic derecho y *Compartir* le mandan los archivos a esa ventana (`/api/open` en el puerto local, sin token pero sin aceptar peticiones de páginas web). |
 | Datos | `%AppData%\Pasalo` (nombre del equipo, carpeta de destino, certificado, registro `pasalo.log`). |
 
 ## Compilar
 
-Necesita [Go](https://go.dev/dl/) (la versión de `go.mod`). Desde PowerShell 7: `pwsh -File .\build.ps1`
+Necesita [Go](https://go.dev/dl/) (la versión de `go.mod`). El receptor de Compartir ya viene compilado en `sharepkg/`;
+si tienes el SDK de .NET, `build` lo recompila. Desde PowerShell 7: `pwsh -File .\build.ps1`
 o, en Linux/macOS/WSL: `./build.sh`. Resultado: `dist/Pasalo.exe` (un solo archivo, sin instalador).
 
 ```bash
@@ -56,6 +70,9 @@ regenera `winres/icon.ico` y ejecuta `go run github.com/tc-hib/go-winres@latest 
 
 ```
 main.go          arranque, una sola copia, puertos
+share.go, share_*.go  registro del botón Compartir de Windows
+share/           receptor de Compartir (C#, .NET Framework 4.8, un archivo de 9 KB)
+sharepkg/        manifiesto y receptor ya compilado que se instalan al activar Compartir
 app.go           estado de la aplicación y lo que ve la interfaz
 peer.go          protocolo entre equipos (recibir y enviar)
 discovery.go     búsqueda de equipos por UDP y por dirección IP
@@ -69,4 +86,4 @@ web/             interfaz (HTML, CSS, JS, tipografía e iconos, sin internet)
 
 - Arrastrar archivos a la ventana todavía no está; se eligen con los botones o con el clic derecho.
 - Si se corta la conexión, el archivo se vuelve a enviar desde el principio (no reanuda).
-- Aparece en el clic derecho clásico, no en el botón nativo *Compartir* de Windows 11 (eso exige un paquete firmado).
+- El botón *Compartir* necesita el Modo de programador de Windows (paquete sin firmar) y que Pásalo esté instalado en este equipo.

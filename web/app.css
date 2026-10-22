@@ -406,6 +406,11 @@ main { max-width: 1060px; margin: 0 auto; padding: 28px 24px 56px; }
 .steps li { margin: 4px 0; }
 .steps b { color: var(--ink); }
 .ok-line { display: flex; align-items: center; gap: 8px; color: var(--ok); font-weight: 700; }
+.share-box { margin-top: 18px; padding: 16px; border-radius: 16px; background: var(--surface-2); border: 1px solid var(--line); }
+.share-box h4 { margin: 0 0 4px; font-size: 15px; font-weight: 800; display: flex; align-items: center; gap: 8px; }
+.warn-box { margin-top: 12px; padding: 14px; border-radius: 14px; background: var(--warn-soft); color: var(--ink); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); font-size: 14px; }
+.warn-box b { color: var(--warn); }
+.err-box { margin: 12px 0 0; padding: 12px; border-radius: 12px; background: var(--bad-soft); color: var(--bad); font: 12.5px/1.5 "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; user-select: text; }
 .about { font-size: 13px; color: var(--ink-3); line-height: 1.7; }
 .about .mono { user-select: text; }
 
