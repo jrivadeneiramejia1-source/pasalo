@@ -1,0 +1,5 @@
+dist/
+*.part
+*.log
+*.exe
+/pasalo

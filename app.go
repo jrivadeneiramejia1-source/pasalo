@@ -1,0 +1,626 @@
+package main
+
+import (
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	defaultPeerPort = 47625
+	defaultDiscPort = 47625
+	deviceTTL       = 7 * time.Second
+	maxHistory      = 30
+)
+
+// App concentra todo el estado del programa. La interfaz lo recibe completo
+// (snapshot) cada vez que algo cambia.
+type App struct {
+	mu      sync.Mutex
+	dataDir string
+	cfg     Config
+
+	cert     tls.Certificate
+	fp       string
+	peerPort int
+	discPort int
+
+	selection []*FileItem
+	receiving bool
+	scanning  bool
+	devices   map[string]*Device
+	manual    map[string]bool // direcciones escritas a mano (se siguen consultando)
+	incoming  []*Incoming
+	transfers []*Transfer
+	sessions  map[string]*recvSession
+
+	openSeq  int
+	openMode string
+
+	subMu sync.Mutex
+	subs  map[chan struct{}]struct{}
+
+	nudge chan struct{}
+	disc  *Discovery
+	win   Window
+
+	integration Integration
+
+	cacheMu   sync.Mutex
+	cacheAt   time.Time
+	cacheDest []FolderOption
+	cacheIPs  []string
+}
+
+func (a *App) window() Window {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.win
+}
+
+// Window es lo que la app necesita de la ventana (solo Windows tiene una real).
+type Window interface {
+	Focus()
+	Attention()
+	Handle() uintptr
+}
+
+type noWindow struct{}
+
+func (noWindow) Focus()          {}
+func (noWindow) Attention()      {}
+func (noWindow) Handle() uintptr { return 0 }
+
+type FileItem struct {
+	ID    string `json:"id"`
+	Path  string `json:"path"`
+	Name  string `json:"name"`
+	IsDir bool   `json:"isDir"`
+	Size  int64  `json:"size"`
+	Count int    `json:"count"`
+	Ready bool   `json:"ready"`
+}
+
+type Device struct {
+	ID       string    `json:"id"`
+	Name     string    `json:"name"`
+	OS       string    `json:"os"`
+	Addr     string    `json:"addr"`
+	Port     int       `json:"port"`
+	FP       string    `json:"-"`
+	Manual   bool      `json:"manual"`
+	LastSeen time.Time `json:"-"`
+}
+
+type Incoming struct {
+	ID       string    `json:"id"`
+	From     string    `json:"from"`
+	Addr     string    `json:"addr"`
+	Count    int       `json:"count"`
+	Total    int64     `json:"total"`
+	Names    []string  `json:"names"`
+	Created  time.Time `json:"-"`
+	decision chan bool
+}
+
+type Transfer struct {
+	ID         string
+	Dir        string // "send" | "recv"
+	Peer       string
+	Status     string // preparing | waiting | active | done | error | canceled | rejected
+	Err        string
+	Total      int64
+	Files      int
+	Current    string
+	Dest       string
+	Reveal     string // ruta para "Abrir carpeta"
+	Started    time.Time
+	Ended      time.Time
+	done       atomic.Int64
+	filesDone  atomic.Int32
+	cancel     func()
+	cancelHook func()
+	canceled   atomic.Bool
+
+	sampleT time.Time
+	sampleB int64
+	speed   float64
+}
+
+type TransferView struct {
+	ID        string  `json:"id"`
+	Dir       string  `json:"dir"`
+	Peer      string  `json:"peer"`
+	Status    string  `json:"status"`
+	Err       string  `json:"err,omitempty"`
+	Total     int64   `json:"total"`
+	Done      int64   `json:"done"`
+	Files     int     `json:"files"`
+	FilesDone int     `json:"filesDone"`
+	Current   string  `json:"current,omitempty"`
+	Speed     float64 `json:"speed"`
+	ETA       int     `json:"eta"`
+	Started   int64   `json:"started"`
+	Ended     int64   `json:"ended"`
+	Dest      string  `json:"dest,omitempty"`
+	CanReveal bool    `json:"canReveal"`
+}
+
+type State struct {
+	Version     string          `json:"version"`
+	OS          string          `json:"os"`
+	Device      DeviceView      `json:"device"`
+	Selection   []*FileItem     `json:"selection"`
+	Receiving   bool            `json:"receiving"`
+	Dest        string          `json:"dest"`
+	DestOptions []FolderOption  `json:"destOptions"`
+	AskConfirm  bool            `json:"askConfirm"`
+	Devices     []*Device       `json:"devices"`
+	Incoming    []*Incoming     `json:"incoming"`
+	Transfers   []TransferView  `json:"transfers"`
+	Integration IntegrationView `json:"integration"`
+	OpenSeq     int             `json:"openSeq"`
+	OpenMode    string          `json:"openMode"`
+	DiscoveryOK bool            `json:"discoveryOk"`
+	DataDir     string          `json:"dataDir"`
+}
+
+type DeviceView struct {
+	ID   string   `json:"id"`
+	Name string   `json:"name"`
+	IPs  []string `json:"ips"`
+	Port int      `json:"port"`
+}
+
+func newApp(dataDir string) *App {
+	a := &App{
+		dataDir:  dataDir,
+		cfg:      loadConfig(dataDir),
+		devices:  map[string]*Device{},
+		manual:   map[string]bool{},
+		sessions: map[string]*recvSession{},
+		subs:     map[chan struct{}]struct{}{},
+		nudge:    make(chan struct{}, 1),
+		win:      noWindow{},
+	}
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		log.Printf("no pude crear %s: %v", dataDir, err)
+	}
+	_ = saveConfig(dataDir, a.cfg)
+	return a
+}
+
+// ---------------------------------------------------------------- avisos a la UI
+
+func (a *App) touch() {
+	a.subMu.Lock()
+	for ch := range a.subs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	a.subMu.Unlock()
+}
+
+func (a *App) subscribe() (chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	a.subMu.Lock()
+	a.subs[ch] = struct{}{}
+	a.subMu.Unlock()
+	return ch, func() {
+		a.subMu.Lock()
+		delete(a.subs, ch)
+		a.subMu.Unlock()
+	}
+}
+
+func (a *App) subscriberCount() int {
+	a.subMu.Lock()
+	defer a.subMu.Unlock()
+	return len(a.subs)
+}
+
+// ---------------------------------------------------------------- instantánea
+
+// ipRank ordena las direcciones: primero las de redes domésticas/de oficina,
+// al final las de adaptadores virtuales (WSL, Hyper-V, Docker...).
+func ipRank(ip net.IP, ifaceName string) int {
+	low := strings.ToLower(ifaceName)
+	for _, v := range []string{"vethernet", "vmware", "virtualbox", "hyper-v", "docker", "wsl", "vpn", "tap", "tun"} {
+		if strings.Contains(low, v) {
+			return 4
+		}
+	}
+	switch {
+	case ip[0] == 192 && ip[1] == 168:
+		return 0
+	case ip[0] == 10:
+		return 1
+	case ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31:
+		return 2
+	}
+	return 3
+}
+
+func localIPs() []string {
+	type cand struct {
+		ip   string
+		rank int
+	}
+	var found []cand
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return []string{}
+	}
+	for _, ifc := range ifs {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, _ := ifc.Addrs()
+		for _, ad := range addrs {
+			ipn, ok := ad.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip := ipn.IP.To4()
+			if ip == nil || ip.IsLinkLocalUnicast() {
+				continue
+			}
+			found = append(found, cand{ip.String(), ipRank(ip, ifc.Name)})
+		}
+	}
+	sort.SliceStable(found, func(i, j int) bool { return found[i].rank < found[j].rank })
+	out := make([]string, 0, len(found))
+	for _, c := range found {
+		out = append(out, c.ip)
+	}
+	return out
+}
+
+// slowInfo devuelve carpetas rápidas e IPs sin tocar el disco ni la red en cada
+// actualización (una carpeta de red caída podría congelar la interfaz).
+func (a *App) slowInfo() ([]FolderOption, []string) {
+	a.cacheMu.Lock()
+	defer a.cacheMu.Unlock()
+	if a.cacheDest == nil || time.Since(a.cacheAt) > 4*time.Second {
+		a.cacheDest, a.cacheIPs, a.cacheAt = destOptions(), localIPs(), time.Now()
+	}
+	return a.cacheDest, a.cacheIPs
+}
+
+func (a *App) snapshot() State {
+	opts, ips := a.slowInfo()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := time.Now()
+
+	st := State{
+		Version:     version,
+		OS:          runtime.GOOS,
+		Receiving:   a.receiving,
+		Dest:        a.cfg.DestDir,
+		AskConfirm:  a.cfg.AskConfirm,
+		OpenSeq:     a.openSeq,
+		OpenMode:    a.openMode,
+		DiscoveryOK: a.disc != nil && a.disc.ok,
+		DataDir:     a.dataDir,
+		Device: DeviceView{
+			ID:   a.cfg.DeviceID,
+			Name: a.cfg.DeviceName,
+			IPs:  ips,
+			Port: a.peerPort,
+		},
+		Selection:   make([]*FileItem, 0, len(a.selection)),
+		Devices:     []*Device{},
+		Incoming:    []*Incoming{},
+		Transfers:   []TransferView{},
+		Integration: a.integration.view(),
+	}
+	st.DestOptions = opts
+	for _, it := range a.selection {
+		cp := *it
+		st.Selection = append(st.Selection, &cp)
+	}
+	for id, d := range a.devices {
+		if now.Sub(d.LastSeen) > deviceTTL {
+			delete(a.devices, id)
+			continue
+		}
+		cp := *d
+		st.Devices = append(st.Devices, &cp)
+	}
+	sort.Slice(st.Devices, func(i, j int) bool {
+		return strings.ToLower(st.Devices[i].Name) < strings.ToLower(st.Devices[j].Name)
+	})
+	for _, in := range a.incoming {
+		cp := *in
+		st.Incoming = append(st.Incoming, &cp)
+	}
+	for _, t := range a.transfers {
+		st.Transfers = append(st.Transfers, t.view(now))
+	}
+	return st
+}
+
+func (t *Transfer) view(now time.Time) TransferView {
+	done := t.done.Load()
+	if t.Status == "active" {
+		if t.sampleT.IsZero() {
+			t.sampleT, t.sampleB = now, done
+		} else if dt := now.Sub(t.sampleT); dt >= 400*time.Millisecond {
+			inst := float64(done-t.sampleB) / dt.Seconds()
+			if t.speed == 0 {
+				t.speed = inst
+			} else {
+				t.speed = t.speed*0.6 + inst*0.4
+			}
+			t.sampleT, t.sampleB = now, done
+		}
+	} else {
+		t.speed = 0
+	}
+	eta := 0
+	if t.speed > 1 && t.Total > done {
+		eta = int(float64(t.Total-done) / t.speed)
+	}
+	v := TransferView{
+		ID: t.ID, Dir: t.Dir, Peer: t.Peer, Status: t.Status, Err: t.Err,
+		Total: t.Total, Done: done, Files: t.Files, FilesDone: int(t.filesDone.Load()),
+		Current: t.Current, Speed: t.speed, ETA: eta,
+		Started: t.Started.UnixMilli(), Dest: t.Dest,
+		CanReveal: t.Reveal != "",
+	}
+	if !t.Ended.IsZero() {
+		v.Ended = t.Ended.UnixMilli()
+	}
+	return v
+}
+
+// ---------------------------------------------------------------- selección de archivos
+
+var errEmptySelection = errors.New("elige al menos un archivo o carpeta")
+
+func (a *App) addPaths(paths []string) (added int) {
+	for _, p := range paths {
+		p = strings.TrimSpace(strings.Trim(p, "\""))
+		if p == "" {
+			continue
+		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			continue
+		}
+		st, err := os.Stat(abs)
+		if err != nil {
+			continue
+		}
+		a.mu.Lock()
+		dup := false
+		for _, it := range a.selection {
+			if strings.EqualFold(it.Path, abs) {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			a.mu.Unlock()
+			continue
+		}
+		it := &FileItem{ID: randomID(4), Path: abs, Name: filepath.Base(abs), IsDir: st.IsDir()}
+		if st.IsDir() {
+			it.Name = filepath.Base(abs)
+			if it.Name == "." || it.Name == string(filepath.Separator) || it.Name == "" {
+				it.Name = abs
+			}
+		} else {
+			it.Size, it.Count, it.Ready = st.Size(), 1, true
+		}
+		a.selection = append(a.selection, it)
+		a.mu.Unlock()
+		added++
+		if it.IsDir {
+			go a.scanDir(it)
+		}
+	}
+	a.touch()
+	return added
+}
+
+func (a *App) scanDir(it *FileItem) {
+	var size int64
+	var count int
+	_ = filepath.WalkDir(it.Path, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if !d.IsDir() {
+			if info, e := d.Info(); e == nil {
+				size += info.Size()
+				count++
+			}
+		}
+		return nil
+	})
+	a.mu.Lock()
+	it.Size, it.Count, it.Ready = size, count, true
+	a.mu.Unlock()
+	a.touch()
+}
+
+func (a *App) removeItem(id string) {
+	a.mu.Lock()
+	out := a.selection[:0]
+	for _, it := range a.selection {
+		if it.ID != id {
+			out = append(out, it)
+		}
+	}
+	a.selection = out
+	a.mu.Unlock()
+	a.touch()
+}
+
+func (a *App) clearSelection() {
+	a.mu.Lock()
+	a.selection = nil
+	a.mu.Unlock()
+	a.touch()
+}
+
+// openFromOutside se usa cuando otra instancia (clic derecho / Enviar a) manda archivos.
+func (a *App) openFromOutside(paths []string) {
+	if len(paths) > 0 {
+		a.addPaths(paths)
+	}
+	a.mu.Lock()
+	a.openSeq++
+	if len(paths) > 0 {
+		a.openMode = "send"
+	} else {
+		a.openMode = ""
+	}
+	win := a.win
+	a.mu.Unlock()
+	a.touch()
+	win.Focus()
+}
+
+// ---------------------------------------------------------------- ajustes
+
+func (a *App) setDeviceName(name string) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = defaultDeviceName()
+	}
+	if len([]rune(name)) > 40 {
+		name = string([]rune(name)[:40])
+	}
+	a.mu.Lock()
+	a.cfg.DeviceName = name
+	cfg := a.cfg
+	a.mu.Unlock()
+	_ = saveConfig(a.dataDir, cfg)
+	a.broadcastNow()
+	a.touch()
+}
+
+func (a *App) setAskConfirm(v bool) {
+	a.mu.Lock()
+	a.cfg.AskConfirm = v
+	cfg := a.cfg
+	a.mu.Unlock()
+	_ = saveConfig(a.dataDir, cfg)
+	a.touch()
+}
+
+func (a *App) setDest(path string) error {
+	st, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("esa carpeta no existe")
+	}
+	if !st.IsDir() {
+		return fmt.Errorf("elige una carpeta, no un archivo")
+	}
+	a.mu.Lock()
+	a.cfg.DestDir = path
+	cfg := a.cfg
+	a.mu.Unlock()
+	_ = saveConfig(a.dataDir, cfg)
+	a.touch()
+	return nil
+}
+
+func (a *App) setReceiving(v bool) {
+	a.mu.Lock()
+	changed := a.receiving != v
+	a.receiving = v
+	a.mu.Unlock()
+	if changed {
+		a.broadcastNow()
+		a.touch()
+	}
+}
+
+func (a *App) setScanning(v bool) {
+	a.mu.Lock()
+	a.scanning = v
+	a.mu.Unlock()
+	if v {
+		select {
+		case a.nudge <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// ---------------------------------------------------------------- historial en memoria
+
+func (a *App) addTransfer(t *Transfer) {
+	a.mu.Lock()
+	a.transfers = append([]*Transfer{t}, a.transfers...)
+	if len(a.transfers) > maxHistory {
+		a.transfers = a.transfers[:maxHistory]
+	}
+	a.mu.Unlock()
+	a.touch()
+}
+
+func (a *App) findTransfer(id string) *Transfer {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, t := range a.transfers {
+		if t.ID == id {
+			return t
+		}
+	}
+	return nil
+}
+
+func (a *App) setStatus(t *Transfer, status, errMsg string) {
+	a.mu.Lock()
+	t.Status = status
+	t.Err = errMsg
+	if status != "preparing" && status != "waiting" && status != "active" {
+		t.Ended = time.Now()
+	}
+	a.mu.Unlock()
+	a.touch()
+}
+
+func (a *App) removeTransfer(id string) {
+	a.mu.Lock()
+	out := a.transfers[:0]
+	for _, t := range a.transfers {
+		running := t.Status == "preparing" || t.Status == "waiting" || t.Status == "active"
+		if t.ID == id && !running {
+			continue
+		}
+		out = append(out, t)
+	}
+	a.transfers = out
+	a.mu.Unlock()
+	a.touch()
+}
+
+func (a *App) hasActiveSend() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, t := range a.transfers {
+		if t.Dir == "send" && (t.Status == "preparing" || t.Status == "waiting" || t.Status == "active") {
+			return true
+		}
+	}
+	return false
+}
