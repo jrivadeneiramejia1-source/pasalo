@@ -9,3 +9,5 @@
 | [go-ole](https://github.com/go-ole/go-ole) | Accesos directos de Windows | MIT |
 | [golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys) | Llamadas a Windows | BSD-3 |
 | [rsc.io/qr](https://pkg.go.dev/rsc.io/qr) | Código QR para la versión de teléfono | BSD-3 |
+| [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) | Dibujar códigos QR en la página del teléfono (`phoneweb/qr-gen.js`) | MIT |
+| [jsQR](https://github.com/cozmo/jsQR) | Leer códigos QR con la cámara (`phoneweb/qr-scan.js`, licencia en `phoneweb/LICENSE-jsqr.txt`) | Apache-2.0 |

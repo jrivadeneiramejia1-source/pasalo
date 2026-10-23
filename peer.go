@@ -155,6 +155,7 @@ type recvSession struct {
 	parts    map[int]string  // archivo temporal de cada archivo que está llegando
 	ups      map[int]*upload // conexión que está trayendo cada archivo ahora
 	counted  map[int]int64   // bytes de cada archivo que ya están sumados al progreso
+	relay    *relayInfo      // si es de paso entre dos teléfonos (ver room.go)
 	mu       sync.Mutex
 	last     atomic.Int64 // unix nano de la última actividad
 	finished bool
@@ -205,6 +206,9 @@ func (s *recvSession) removeParts() {
 	for _, p := range parts {
 		_ = os.Remove(p)
 	}
+	if s.relay != nil { // de paso: lo que no llegó completo no se queda guardado
+		_ = os.RemoveAll(s.dest)
+	}
 }
 
 func (a *App) startPeerServer(preferred int) error {
@@ -242,6 +246,7 @@ func (a *App) startPeerServer(preferred int) error {
 		IdleTimeout:       60 * time.Second,
 		TLSNextProto:      map[string]func(*http.Server, *tls.Conn, http.Handler){},
 	}
+	a.cleanRelays(true) // el buzón de paso entre teléfonos no sobrevive a un reinicio
 	go func() { _ = srv.Serve(tls.NewListener(ln, tlsCfg)) }()
 	go a.sessionJanitor()
 	return nil
@@ -350,6 +355,13 @@ func (a *App) handleOffer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s := a.newRecvSession(req, dest, peerName, total)
+	writeJSON(w, 200, offerResp{Session: s.id, Resume: true})
+}
+
+// newRecvSession crea la sesión que va a recibir los archivos de una oferta y
+// la anota en la lista de transferencias.
+func (a *App) newRecvSession(req offerReq, dest, peerName string, total int64) *recvSession {
 	s := &recvSession{
 		id: randomID(16), dest: dest, files: req.Files,
 		top: map[string]string{}, saved: map[int]string{},
@@ -370,7 +382,7 @@ func (a *App) handleOffer(w http.ResponseWriter, r *http.Request) {
 	a.sessions[s.id] = s
 	a.mu.Unlock()
 	a.addTransfer(t)
-	writeJSON(w, 200, offerResp{Session: s.id, Resume: true})
+	return s
 }
 
 func (a *App) session(id string) *recvSession {
@@ -607,7 +619,7 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	s.t.filesDone.Add(1)
 	a.mu.Lock()
-	if s.t.Reveal == "" {
+	if s.t.Reveal == "" && s.relay == nil { // los de paso quedan en el buzón: no se ofrece abrir esa carpeta
 		s.t.Reveal = final
 	}
 	a.mu.Unlock()
@@ -713,6 +725,14 @@ func (a *App) handleFinish(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 409, errResp{Error: "incompleto"})
 		return
 	}
+	if s.relay != nil {
+		if !a.finishRelay(s) {
+			writeJSON(w, 409, errResp{Error: "recipient_gone"})
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
 	a.mu.Lock()
 	s.t.Current = ""
 	if len(s.files) > 1 || len(s.rels[0]) > 1 {
@@ -753,6 +773,7 @@ func (a *App) cancelRecv(s *recvSession, msg string) {
 func (a *App) sessionJanitor() {
 	for {
 		time.Sleep(10 * time.Second)
+		a.cleanRelays(false)
 		a.mu.Lock()
 		var stale []*recvSession
 		for _, s := range a.sessions {

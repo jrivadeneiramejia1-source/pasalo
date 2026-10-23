@@ -447,7 +447,7 @@ function renderPhoneBox(box, kind) {
   if (!open) return; // no se dibuja (ni se pide la imagen) mientras está cerrado
   const urls = ph.urls;
   if (phoneIdx >= urls.length) phoneIdx = 0;
-  const sig = JSON.stringify([kind, urls, phoneIdx, kind === "send" ? st.selection.length : st.receiving]);
+  const sig = JSON.stringify([kind, urls, phoneIdx, kind === "send" ? st.selection.length : st.receiving, ph.peers]);
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   if (!urls.length) { box.innerHTML = '<p class="hint">Este equipo no está conectado a ninguna red.</p>'; return; }
@@ -466,6 +466,9 @@ function renderPhoneBox(box, kind) {
           <li>Abre la cámara y apunta al código.</li>
           <li>Si el navegador dice <i>«La conexión no es privada»</i>, toca <b>Avanzado → Continuar</b>. Es normal: Pásalo usa un certificado propio y nada sale a internet.</li>
         </ol>
+        <p class="hint">${ph.peers.length
+          ? `Teléfonos conectados ahora: <b>${ph.peers.map(esc).join("</b>, <b>")}</b>. Entre ellos también pueden pasarse archivos.`
+          : "Si dos teléfonos abren este código, también pueden pasarse archivos entre ellos (directo, o por este computador si hace falta)."}</p>
         ${urls.length > 1 ? `<p class="hint">Si no abre, prueba con otra dirección:</p><div class="ips">${urls.map((x, i) => `<button class="chip" data-i="${i}" aria-pressed="${i === phoneIdx}">${esc(x.replace("https://", "").replace(/\/m\/.*$/, ""))}</button>`).join("")}</div>` : `<p class="hint">Dirección: <span class="mono">${esc(short)}</span></p>`}
       </div>
     </div>`;

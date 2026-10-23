@@ -37,11 +37,12 @@ type phoneShare struct {
 type PhoneView struct {
 	URLs  []string `json:"urls"`
 	Share bool     `json:"share"`
+	Peers []string `json:"peers"` // teléfonos que están abiertos ahora en la sala
 }
 
 // phoneViewLocked arma las direcciones que van en el código QR (con a.mu tomado).
 func (a *App) phoneViewLocked(ips []string) PhoneView {
-	v := PhoneView{URLs: []string{}, Share: a.phone.share}
+	v := PhoneView{URLs: []string{}, Share: a.phone.share, Peers: a.room.names()}
 	if a.peerPort == 0 || a.phone.token == "" {
 		return v
 	}
@@ -80,6 +81,24 @@ func (a *App) phoneRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /m/{token}/api/finish/{sid}", g(a.handleFinish))
 	mux.HandleFunc("POST /m/{token}/api/cancel/{sid}", g(a.handleCancel))
 	mux.HandleFunc("GET /m/{token}/get/{id}", g(a.phoneDownload))
+	mux.HandleFunc("GET /m/{token}/static/{name}", g(func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		b, err := phoneFS.ReadFile("phoneweb/" + name)
+		if err != nil || strings.ContainsAny(name, "/\\") {
+			http.NotFound(w, r)
+			return
+		}
+		if strings.HasSuffix(name, ".js") {
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		} else if strings.HasSuffix(name, ".svg") {
+			w.Header().Set("Content-Type", "image/svg+xml")
+		} else if strings.HasSuffix(name, ".webmanifest") {
+			w.Header().Set("Content-Type", "application/manifest+json")
+		}
+		w.Header().Set("Cache-Control", "no-cache")
+		_, _ = w.Write(b)
+	}))
+	a.roomRoutes(mux, g)
 }
 
 func (a *App) phoneGuard(h http.HandlerFunc) http.HandlerFunc {

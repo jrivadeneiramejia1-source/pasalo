@@ -5,10 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta name="robots" content="noindex">
+<meta name="theme-color" content="#2f6df6">
 <title>Pásalo</title>
+<link rel="manifest" href="static/manifest.webmanifest">
+<link rel="icon" href="static/icon.svg" type="image/svg+xml">
 <style>
-:root{--bg:#f6f7fb;--card:#fff;--ink:#1b1f2a;--mute:#667085;--line:#e4e7ee;--brand:#2f6df6;--brand-ink:#fff;--ok:#12805c;--bad:#c4321f;--coral:#e8573d}
-@media (prefers-color-scheme:dark){:root{--bg:#10131a;--card:#1a1f2b;--ink:#eef1f7;--mute:#9aa3b5;--line:#2a3141;--brand:#6c9bff;--brand-ink:#0b1020;--ok:#4cc79a;--bad:#ff7d6b;--coral:#ff8a70}}
+:root{--bg:#f6f7fb;--card:#fff;--ink:#1b1f2a;--mute:#667085;--line:#e4e7ee;--brand:#2f6df6;--brand-ink:#fff;--ok:#12805c;--bad:#c4321f;--coral:#e8573d;--soft:#eef2ff}
+@media (prefers-color-scheme:dark){:root{--bg:#10131a;--card:#1a1f2b;--ink:#eef1f7;--mute:#9aa3b5;--line:#2a3141;--brand:#6c9bff;--brand-ink:#0b1020;--ok:#4cc79a;--bad:#ff7d6b;--coral:#ff8a70;--soft:#202a44}}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:max(16px,env(safe-area-inset-top)) 16px max(28px,env(safe-area-inset-bottom))}
@@ -17,40 +20,63 @@ header{display:flex;align-items:center;gap:10px;margin:4px 0 16px}
 header svg{width:34px;height:34px;flex:none}
 header h1{font-size:22px;margin:0;line-height:1.1}
 header small{display:block;color:var(--mute);font-size:13px}
+header .me{margin-left:auto;background:none;border:1px solid var(--line);color:var(--mute);border-radius:99px;padding:6px 12px;font:600 13px system-ui,sans-serif;max-width:46%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;margin-bottom:14px}
 .card h2{font-size:17px;margin:0 0 4px}
 .muted{color:var(--mute);font-size:14px;margin:0 0 12px}
 .btn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:52px;border:0;border-radius:14px;background:var(--brand);color:var(--brand-ink);font:600 17px system-ui,sans-serif;padding:12px 16px;text-decoration:none;cursor:pointer}
 .btn.ghost{background:transparent;color:var(--brand);border:1.5px solid var(--brand)}
 .btn.danger{background:transparent;color:var(--bad);border:1.5px solid var(--bad)}
+.btn.small{min-height:40px;font-size:15px;width:auto;padding:8px 16px}
 .btn[disabled]{opacity:.45;pointer-events:none}
 .btn+.btn{margin-top:10px}
 input[type=file]{display:none}
+input[type=text],textarea{width:100%;border:1.5px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif;padding:12px}
+textarea{min-height:84px;resize:vertical;font:13px ui-monospace,Menlo,monospace}
 ul{list-style:none;margin:12px 0 0;padding:0}
 li{padding:10px 0;border-top:1px solid var(--line);display:flex;gap:10px;align-items:center}
 li:first-child{border-top:0}
 li .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 li .sz{color:var(--mute);font-size:13px;white-space:nowrap}
 li .st{font-size:13px;white-space:nowrap}
+li a.st{color:var(--brand);font-weight:600}
+.peer{width:100%;text-align:left;background:var(--soft);border:1.5px solid transparent;border-radius:14px;padding:14px;margin-top:10px;display:flex;align-items:center;gap:12px;color:var(--ink);font:600 16px system-ui,sans-serif;cursor:pointer}
+.peer small{display:block;font-weight:400;color:var(--mute);font-size:13px}
+.peer .go{margin-left:auto;color:var(--brand)}
 .ok{color:var(--ok)}.bad{color:var(--bad)}
 .bar{height:8px;border-radius:99px;background:var(--line);overflow:hidden;margin:12px 0 6px}
 .bar>i{display:block;height:100%;width:0;background:var(--brand);transition:width .2s}
 .note{font-size:14px;margin:10px 0 0}
 .warn{background:color-mix(in srgb,var(--coral) 12%,var(--card));border:1px solid color-mix(in srgb,var(--coral) 45%,var(--line));border-radius:12px;padding:12px 14px;font-size:14px;margin-bottom:12px}
+.row{display:flex;align-items:center;gap:10px;margin-top:12px;font-size:14px;color:var(--mute)}
+.row input{width:22px;height:22px;flex:none}
+.link{background:none;border:0;color:var(--brand);font:600 15px system-ui,sans-serif;padding:8px 0;cursor:pointer;text-decoration:underline}
 footer{color:var(--mute);font-size:12.5px;text-align:center;margin-top:18px}
 [hidden]{display:none!important}
+.overlay{position:fixed;inset:0;background:rgba(10,14,25,.55);display:flex;align-items:flex-end;justify-content:center;z-index:10;padding:0}
+.sheet{background:var(--card);width:100%;max-width:560px;border-radius:22px 22px 0 0;padding:22px 18px max(22px,env(safe-area-inset-bottom));max-height:92vh;overflow:auto}
+.sheet h2{margin:0 0 6px;font-size:19px}
+.sheet .btns{display:flex;gap:10px;margin-top:16px}
+.sheet .btns .btn{margin:0}
+.qrbox{background:#fff;border-radius:16px;padding:8px;margin:14px auto;max-width:320px}
+.qrbox svg{display:block;width:100%;height:auto}
+.step{display:flex;gap:10px;align-items:flex-start;margin:6px 0}
+.step b{flex:none;width:24px;height:24px;border-radius:50%;background:var(--soft);color:var(--brand);display:grid;place-items:center;font-size:13px}
+video{width:100%;border-radius:16px;background:#000;max-height:46vh;object-fit:cover}
 </style>
 </head>
 <body>
 <main>
 <header>
   <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="16" fill="#2f6df6"/><path d="M18 40l14-16 14 16M32 24v22" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-  <div><h1>Pásalo</h1><small id="who">Conectando con el computador…</small></div>
+  <div><h1>Pásalo</h1><small id="who">Conectando…</small></div>
+  <button class="me" id="meBtn" title="Cambiar el nombre con que te ven los otros teléfonos" hidden></button>
 </header>
 
 <div class="warn" id="offline" hidden>No me puedo conectar con el computador. Revisa que el teléfono esté en la misma red Wi-Fi y que Pásalo siga abierto allá.</div>
 
-<section class="card" id="sendCard">
+<!-- ===== con el computador ===== -->
+<section class="card" id="sendCard" hidden>
   <h2>Enviar al computador</h2>
   <p class="muted" id="sendHint">Elige fotos, videos o archivos de este teléfono.</p>
   <div class="warn" id="notRecv" hidden>En el computador pulsa <b>Recibir</b> y vuelve a intentar.</div>
@@ -72,182 +98,99 @@ footer{color:var(--mute);font-size:12.5px;text-align:center;margin-top:18px}
   <ul id="items"></ul>
 </section>
 
+<!-- ===== con otro teléfono ===== -->
+<section class="card" id="phoneCard">
+  <h2>Con otro teléfono</h2>
+  <p class="muted" id="phoneHint"></p>
+  <div id="peersBox" hidden>
+    <div id="peers"></div>
+    <p class="muted" id="noPeers" style="margin-top:10px">No hay otros teléfonos conectados. Abre este mismo código QR en el otro teléfono.</p>
+    <label class="row" id="viaRow"><input type="checkbox" id="viaPc"><span>Mandar por el computador (para archivos muy pesados, o si no conecta directo)</span></label>
+  </div>
+  <input type="file" id="p2pFile" multiple>
+
+  <div id="linkBox" hidden>
+    <div class="warn" style="background:var(--soft);border-color:var(--line);color:var(--ink)"><b id="linkWho"></b> está conectado directo con este teléfono.</div>
+    <label class="btn" for="linkFile">Elegir archivos para enviarle</label>
+    <input type="file" id="linkFile" multiple>
+    <button class="btn ghost" id="linkClose">Desconectar</button>
+  </div>
+
+  <div id="xfer" hidden>
+    <div style="font-weight:600" id="xTitle"></div>
+    <div class="bar"><i id="xBar"></i></div>
+    <div class="note" id="xStatus"></div>
+    <button class="btn danger small" id="xCancel" hidden style="margin-top:10px">Cancelar</button>
+  </div>
+
+  <div id="recvBox" hidden>
+    <h2 style="margin-top:16px" id="recvTitle">Recibidos</h2>
+    <p class="muted" id="recvHint">Pulsa <b>Guardar</b> en cada archivo. Si cierras esta página antes, se pierden.</p>
+    <ul id="recvList"></ul>
+  </div>
+
+  <div id="pullBox" hidden>
+    <h2 style="margin-top:16px">Para bajar</h2>
+    <p class="muted" id="pullHint">El computador los guarda de paso. Cuando termines, pulsa <b>Listo</b> para que los borre.</p>
+    <ul id="pullList"></ul>
+    <button class="btn" id="pullDone" style="margin-top:12px">Listo, ya los bajé</button>
+  </div>
+
+  <button class="btn ghost" id="pairBtn" style="margin-top:14px">Conectar con un código (sin computador)</button>
+</section>
+
 <footer>Pásalo <span id="ver"></span> · los archivos van directo entre tus equipos, sin internet.</footer>
 </main>
 
-<script>
-"use strict";
-const $ = (s) => document.querySelector(s);
-const nf = new Intl.NumberFormat("es-CO", { maximumFractionDigits: 1 });
-function fmt(n) {
-  const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0;
-  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
-  return (i === 0 ? Math.round(n) : nf.format(n)) + " " + u[i];
-}
-const label = /iPhone/.test(navigator.userAgent) ? "iPhone" : /iPad/.test(navigator.userAgent) ? "iPad" : /Android/.test(navigator.userAgent) ? "Teléfono Android" : "Teléfono";
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+<!-- ===== pedir permiso para recibir ===== -->
+<div class="overlay" id="ovIn" hidden>
+  <div class="sheet">
+    <h2 id="inTitle"></h2>
+    <p class="muted" id="inSub"></p>
+    <div class="warn" id="inWarn" hidden></div>
+    <div class="btns">
+      <button class="btn ghost" id="inNo">Rechazar</button>
+      <button class="btn" id="inYes">Aceptar</button>
+    </div>
+  </div>
+</div>
 
-let info = null, picked = [], busy = false, session = null, xhr = null, canceled = false, wake = null;
+<!-- ===== conectar con un código ===== -->
+<div class="overlay" id="ovPair" hidden>
+  <div class="sheet">
+    <h2 id="pTitle">Conectar con otro teléfono</h2>
+    <div id="pStart">
+      <p class="muted">Sirve cuando no hay un computador con Pásalo cerca. Los dos teléfonos deben estar en la misma red Wi-Fi. Se hace una sola vez por conexión.</p>
+      <button class="btn" id="pMake">Soy el primero: mostrar mi código</button>
+      <button class="btn ghost" id="pJoin">El otro ya tiene un código: escanearlo</button>
+    </div>
+    <div id="pShow" hidden>
+      <div class="step"><b>1</b><span id="pShowText"></span></div>
+      <div class="qrbox" id="pQR"></div>
+      <button class="link" id="pCopy">Copiar el código como texto</button>
+      <div id="pNext" hidden>
+        <div class="step"><b>2</b><span>Ahora escanea el código que te muestra el otro teléfono.</span></div>
+        <button class="btn" id="pScanAnswer">Escanear su código</button>
+      </div>
+      <div class="note" id="pWait" hidden>Esperando la conexión…</div>
+    </div>
+    <div id="pScan" hidden>
+      <video id="pVideo" playsinline muted></video>
+      <p class="note" id="pScanNote">Apunta la cámara al código del otro teléfono.</p>
+    </div>
+    <details id="pPaste" style="margin-top:14px">
+      <summary class="link" style="display:inline-block">¿No funciona la cámara? Pegar el código</summary>
+      <textarea id="pText" placeholder="PS1...." spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+      <button class="btn small" id="pPasteGo" style="margin-top:8px">Usar este código</button>
+    </details>
+    <div class="note bad" id="pErr" hidden></div>
+    <div class="btns"><button class="btn ghost" id="pClose">Cerrar</button></div>
+  </div>
+</div>
 
-async function refresh() {
-  try {
-    const r = await fetch("api/info", { cache: "no-store" });
-    if (!r.ok) throw new Error();
-    info = await r.json();
-    $("#offline").hidden = true;
-  } catch { $("#offline").hidden = false; return; }
-  render();
-}
-
-function render() {
-  if (!info) return;
-  $("#who").textContent = "Conectado con " + info.name;
-  $("#ver").textContent = info.version;
-  $("#notRecv").hidden = info.receiving || busy;
-  $("#getCard").hidden = !info.share;
-  const ul = $("#items");
-  const sig = JSON.stringify(info.items);
-  if (ul.dataset.sig !== sig) {
-    ul.dataset.sig = sig;
-    ul.innerHTML = info.items.length ? info.items.map((it) =>
-      `<li><span class="nm">${esc(it.name)}${it.isDir ? ".zip" : ""}</span><span class="sz">${it.ready ? fmt(it.size) : "…"}</span>` +
-      `<a class="st" style="color:var(--brand);font-weight:600" href="get/${encodeURIComponent(it.id)}" download>Bajar</a></li>`).join("")
-      : '<li><span class="muted">El computador todavía no eligió nada para enviarte.</span></li>';
-  }
-}
-
-function drawPicked() {
-  const total = picked.reduce((a, f) => a + f.size, 0);
-  $("#list").innerHTML = picked.map((f, i) =>
-    `<li><span class="nm">${esc(f.name)}</span><span class="sz">${fmt(f.size)}</span><span class="st" id="st${i}"></span></li>`).join("");
-  $("#sendBtn").hidden = busy || picked.length === 0;
-  $("#sendBtn").textContent = "Enviar " + (picked.length === 1 ? "1 archivo" : picked.length + " archivos") + " (" + fmt(total) + ")";
-  $("#pickBtn").hidden = busy || picked.length > 0;
-}
-
-$("#file").addEventListener("change", (e) => {
-  picked = [...e.target.files];
-  e.target.value = "";
-  $("#againBtn").hidden = true;
-  $("#progress").hidden = true;
-  drawPicked();
-});
-
-function setStatus(msg, cls) {
-  const s = $("#status");
-  s.textContent = msg;
-  s.className = "note " + (cls || "");
-}
-
-class Fatal extends Error {}
-
-function putOnce(url, blob, offset, onProgress) {
-  return new Promise((resolve, reject) => {
-    const x = new XMLHttpRequest();
-    xhr = x;
-    x.open("PUT", url);
-    if (offset > 0) x.setRequestHeader("X-Pasalo-Offset", String(offset));
-    x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(offset + e.loaded); };
-    x.onload = () => resolve({ status: x.status, body: x.responseText });
-    x.onerror = () => reject(new Error("red"));
-    x.ontimeout = () => reject(new Error("red"));
-    x.onabort = () => reject(new Error(canceled ? "cancelado" : "red"));
-    x.send(blob);
-  });
-}
-
-// Sube un archivo; si la conexión se corta, pregunta hasta dónde llegó y continúa desde ahí.
-async function uploadFile(i, file, onProgress) {
-  let offset = 0, fails = 0;
-  for (;;) {
-    if (canceled) throw new Fatal("cancelado");
-    try {
-      const r = await putOnce("api/upload/" + session + "/" + i, file.slice(offset), offset, onProgress);
-      if (r.status === 200) return;
-      if (r.status === 409) {
-        let j = {}; try { j = JSON.parse(r.body); } catch {}
-        if (j.error === "offset") { offset = j.have || 0; continue; }
-      } else if (r.status === 410) throw new Fatal("El computador canceló la recepción.");
-      else if (r.status === 404) throw new Fatal("El computador cerró la transferencia.");
-      else if (r.status === 400 || r.status === 403) throw new Fatal("El computador no aceptó «" + file.name + "».");
-      throw new Error("http " + r.status);
-    } catch (e) {
-      if (e instanceof Fatal || canceled) throw e;
-      if (++fails > 25) throw new Fatal("Se perdió la conexión con el computador.");
-      setStatus("Se cortó la conexión. Reconectando…", "bad");
-      await sleep(Math.min(5000, 800 * fails));
-      try {
-        const st = await (await fetch("api/status/" + session + "/" + i, { cache: "no-store" })).json();
-        if (st.state === "done") return;
-        offset = st.state === "partial" ? st.bytes : 0;
-      } catch { /* sigue sin red: se reintenta */ }
-    }
-  }
-}
-
-async function send() {
-  if (!picked.length || busy) return;
-  busy = true; canceled = false; session = null;
-  $("#sendBtn").hidden = true; $("#pickBtn").hidden = true; $("#notRecv").hidden = true;
-  $("#cancelBtn").hidden = false; $("#progress").hidden = false;
-  $("#barFill").style.width = "0%";
-  try { wake = await navigator.wakeLock?.request("screen"); } catch { wake = null; }
-  const total = picked.reduce((a, f) => a + f.size, 0);
-  let doneBytes = 0;
-  try {
-    setStatus("Esperando que acepten en el computador…");
-    const r = await fetch("api/offer", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ from: { name: label }, files: picked.map((f) => ({ name: f.name, size: f.size, mtime: Math.floor((f.lastModified || 0) / 1000) })) }),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (r.status === 403) throw new Fatal("El computador rechazó el envío.");
-    if (r.status === 409) throw new Fatal("El computador no está en modo Recibir. Pulsa «Recibir» allá.");
-    if (r.status === 507) throw new Fatal("No alcanza el espacio en el computador: hacen falta " + fmt(j.need || total) + " y tiene " + fmt(j.free || 0) + " libres.");
-    if (!r.ok || !j.session) throw new Fatal(j.error || "El computador no pudo recibir. Intenta de nuevo.");
-    session = j.session;
-    for (let i = 0; i < picked.length; i++) {
-      const f = picked[i], st = $("#st" + i);
-      if (st) { st.textContent = "…"; }
-      await uploadFile(i, f, (sent) => {
-        const pct = Math.floor(((doneBytes + sent) / Math.max(total, 1)) * 100);
-        $("#barFill").style.width = Math.min(pct, 100) + "%";
-        setStatus("Enviando " + (i + 1) + " de " + picked.length + " · " + Math.min(pct, 100) + "%");
-        if (st) st.textContent = Math.floor((sent / Math.max(f.size, 1)) * 100) + "%";
-      });
-      doneBytes += f.size;
-      if (st) { st.textContent = "✓"; st.className = "st ok"; }
-    }
-    const fin = await fetch("api/finish/" + session, { method: "POST" });
-    if (!fin.ok) throw new Fatal("El computador no pudo terminar de guardar los archivos.");
-    $("#barFill").style.width = "100%";
-    setStatus("¡Listo! Se enviaron " + (picked.length === 1 ? "1 archivo" : picked.length + " archivos") + ".", "ok");
-    $("#againBtn").hidden = false;
-    picked = [];
-  } catch (e) {
-    if (canceled) setStatus("Envío cancelado.", "bad");
-    else setStatus(e instanceof Fatal ? e.message : "No se pudo enviar. Revisa la conexión e intenta de nuevo.", "bad");
-    $("#sendBtn").hidden = false; $("#sendBtn").textContent = "Reintentar";
-    if (session && !canceled) fetch("api/cancel/" + session, { method: "POST" }).catch(() => {});
-  } finally {
-    busy = false; xhr = null;
-    $("#cancelBtn").hidden = true;
-    if (wake) { try { wake.release(); } catch {} wake = null; }
-    refresh();
-  }
-}
-
-$("#sendBtn").onclick = send;
-$("#cancelBtn").onclick = () => {
-  canceled = true;
-  if (xhr) xhr.abort();
-  if (session) fetch("api/cancel/" + session, { method: "POST" }).catch(() => {});
-};
-$("#againBtn").onclick = () => { $("#progress").hidden = true; $("#againBtn").hidden = true; $("#list").innerHTML = ""; $("#pickBtn").hidden = false; };
-
-refresh();
-setInterval(() => { if (!busy) refresh(); }, 3000);
-</script>
+<script src="static/qr-gen.js"></script>
+<script src="static/qr-scan.js"></script>
+<script src="static/p2p.js"></script>
+<script src="static/phone.js"></script>
 </body>
 </html>

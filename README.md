@@ -48,17 +48,53 @@ Pásalo necesita que los dos equipos estén en la misma red. Sin router común h
 No se usa Bluetooth a propósito: es de 10 a 100 veces más lento que el Wi-Fi, hay que emparejar los equipos y
 fallaría justo con archivos pesados.
 
-## Desde y hacia un teléfono
+## Teléfonos
 
-Sin instalar nada en el teléfono. En el computador:
+No hay que instalar nada en el teléfono: usa una página web de Pásalo (Android y iPhone). Un navegador no puede «esperar visitas»
+como el programa del computador, por eso hay tres formas de usarla, de la más cómoda a la más independiente:
+
+### 1. Con un computador que tenga Pásalo (la más cómoda)
 
 - **Recibir desde el teléfono:** pantalla *Recibir* → **Recibir desde un teléfono** → escanear el código QR con la cámara.
 - **Pasar archivos al teléfono:** pantalla *Enviar* → elegir archivos → **Enviar a un teléfono** → escanear el código.
   Las carpetas se bajan como un solo `.zip`.
+- **De teléfono a teléfono:** abrir ese mismo código QR en **los dos** teléfonos. Cada uno ve al otro en la lista; tocar su nombre y
+  elegir archivos. El otro teléfono acepta o rechaza.
+  - **Directo (por defecto):** los dos teléfonos se conectan entre sí (WebRTC) y los archivos NO pasan por el computador;
+    él solo ayuda a que se encuentren.
+  - **Por el computador (buzón):** si la conexión directa no se puede (algunas redes no dejan que dos teléfonos se hablen) pasa solo
+    a este modo, o se puede elegir a mano («Mandar por el computador») para archivos muy pesados: el computador los guarda aparte
+    (en su carpeta de datos, **nunca** en la de recibidos), el otro teléfono los baja, y al terminar se borran. Se borran también a las
+    6 horas o al cerrar Pásalo. El computador debe estar en modo **Recibir**.
 
-El teléfono debe estar en la misma Wi-Fi. La primera vez el navegador avisa «La conexión no es privada»: es normal, Pásalo usa
-un certificado propio (los datos van cifrados y no salen a internet). Tocar **Avanzado → Continuar**. El código QR lleva
-una clave que cambia cada vez que se abre Pásalo; sin ella el servidor responde «no existe».
+### 2. Sin computador: teléfono con teléfono usando códigos QR
+
+Los dos teléfonos abren la página «sin computador» (ver abajo cómo ponerla en un sitio web), en la misma Wi-Fi. Un teléfono pulsa
+**Conectar con un código → mostrar mi código**; el otro **escanearlo** y muestra su propio código; el primero lo escanea y quedan
+conectados. Se hace una vez por conexión. Si la cámara no sirve, se puede **copiar el código y pegarlo** (por WhatsApp, por ejemplo).
+La página se guarda para usarla sin internet (service worker): hace falta internet solo la primera vez que se abre.
+
+Para poner esa página en un sitio web (necesita HTTPS por la cámara y WebRTC): `tools/build-pages.sh` arma la carpeta `dist/pages`;
+sirve cualquier hosting estático (Cloudflare Pages, GitHub Pages…). El flujo `.github/workflows/pages.yml` la publica en GitHub
+Pages, pero **solo si se ejecuta a mano** (la página queda pública; en repositorios privados Pages exige un plan de pago).
+
+### 3. Una app de teléfono de verdad
+
+No existe todavía. Haría falta para recibir archivos pesadísimos sin límites de memoria del navegador (ver abajo) y para que el
+teléfono pueda «esperar visitas» como el computador. No se puede hacer para iPhone sin cuenta de desarrollador de Apple.
+
+### Cosas que conviene saber
+
+- El teléfono debe estar en la **misma Wi-Fi** que el computador (o que el otro teléfono). La primera vez el navegador avisa
+  «La conexión no es privada»: es normal, Pásalo usa un certificado propio (los datos van cifrados y no salen a internet).
+  Tocar **Avanzado → Continuar**. El código QR del computador lleva una clave que cambia cada vez que se abre Pásalo; sin ella el
+  servidor responde «no existe».
+- **Enviar al computador y bajar del computador** no tienen límite de tamaño (van directo al disco, y si se corta se continúa).
+- **Recibir directo en un teléfono** guarda el archivo en la memoria de la página hasta que se pulsa **Guardar**: archivos de más de
+  ~1,5 GB pueden fallar según el teléfono (la app avisa). Para esos, usar «Por el computador».
+- El teléfono debe tener la página abierta y la pantalla encendida mientras envía o recibe (la app pide que no se apague la pantalla).
+- Si dos teléfonos no logran conectarse directo, casi siempre es la red (algunas redes de oficina o públicas aíslan a los equipos):
+  usar «Por el computador» o el Wi-Fi del teléfono.
 
 ## Primer uso en Windows
 
@@ -77,7 +113,7 @@ una clave que cambia cada vez que se abre Pásalo; sin ella el servidor responde
 | Transferencia | HTTPS (TLS 1.2+) en el puerto TCP 47625 (o el siguiente libre hasta 47634), certificado propio por equipo. Se compara la huella anunciada en la búsqueda. Se suben **4 archivos a la vez**. |
 | Si se corta la conexión | El que recibe conserva lo ya guardado (archivo `.part`); el que envía pregunta hasta dónde llegó y **continúa desde ahí**, durante 2 minutos. Una conexión que se queda muda 30 s se corta y se reintenta. |
 | Seguridad al recibir | Solo acepta si está en modo **Recibir**; por defecto pide confirmación; revisa que **quepa en el disco** antes de empezar; ignora rutas con `..`, nombres reservados de Windows y nunca pisa archivos (agrega ` (1)`). |
-| Teléfono | Página web en el mismo puerto HTTPS, bajo `/m/<clave>/` (la clave va en el código QR). Reusa el mismo protocolo (incluida la reanudación); las descargas aceptan continuar un archivo cortado. |
+| Teléfono | Página web en el mismo puerto HTTPS, bajo `/m/<clave>/` (la clave va en el código QR). Reusa el mismo protocolo (incluida la reanudación); las descargas aceptan continuar un archivo cortado. Entre teléfonos: «sala» en el computador (mensajes de conexión) + WebRTC directo, o buzón de paso (`room.go`). Sin computador: WebRTC con códigos QR (`phoneweb/p2p.js`). |
 | Interfaz | Página local en `127.0.0.1:47611` con token; la ventana es WebView2. Nada de la interfaz sale del equipo. |
 | Una sola ventana | Si ya está abierto, el clic derecho y *Compartir* le mandan los archivos a esa ventana (`/api/open` en el puerto local, sin token pero sin aceptar peticiones de páginas web). |
 | Datos | `%AppData%\Pasalo` (nombre del equipo, carpeta de destino, certificado, registro `pasalo.log`). |
@@ -90,7 +126,7 @@ funciona igual y simplemente no ofrece el botón *Compartir*. Desde PowerShell 7
 o, en Linux/macOS/WSL: `./build.sh`. Resultado: `dist/Pasalo.exe` (un solo archivo, sin instalador).
 
 ```bash
-go test -race ./...          # envío, recepción, reanudar, cancelar, descubrimiento, Firewall, teléfono y seguridad
+go test -race ./...          # envío, recepción, reanudar, cancelar, descubrimiento, Firewall, teléfono, sala y seguridad
 go run . --no-window         # modo prueba: imprime la dirección y el token de la interfaz
 ```
 
@@ -111,6 +147,10 @@ reach.go         comprobar por TCP a qué direcciones se puede entrar, búsqueda
 firewall*.go     detectar el Firewall de Windows y «Arreglar conexión» (reglas por puerto, pide administrador)
 diskspace*.go    espacio libre del destino
 phone.go, phoneweb/  versión para teléfono: página, descargas, código QR
+room.go          sala de teléfonos (mensajes de conexión) y buzón de paso por el computador
+phoneweb/p2p.js  conexión directa entre teléfonos (WebRTC), códigos de conexión
+tools/build-pages.sh   arma la página «sin computador» como sitio web estático
+tools/e2e/       pruebas de punta a punta con navegadores de verdad (ver los comentarios de cada archivo)
 ui.go            servidor local de la interfaz (API + eventos)
 window_windows.go, platform_windows.go, integration_windows.go
                  ventana WebView2, plan B con Edge, instalación en Windows

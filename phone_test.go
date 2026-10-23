@@ -39,8 +39,23 @@ func TestPhonePageNeedsTheRightToken(t *testing.T) {
 	c := phoneClient()
 	base := phoneBase(a)
 	code, _, body := getBody(t, c, base, nil)
-	if code != 200 || !strings.Contains(string(body), "api/info") || !strings.Contains(string(body), "Pásalo") {
+	if code != 200 || !strings.Contains(string(body), "static/phone.js") || !strings.Contains(string(body), "Pásalo") {
 		t.Fatalf("la página no cargó: %d", code)
+	}
+	for name, want := range map[string]string{"phone.js": "api/info", "p2p.js": "RTCPeerConnection", "qr-gen.js": "qrcode", "qr-scan.js": "jsQR", "manifest.webmanifest": "Pásalo", "icon.svg": "<svg"} {
+		code, hdr, body := getBody(t, c, base+"static/"+name, nil)
+		if code != 200 || !strings.Contains(string(body), want) {
+			t.Fatalf("static/%s = %d", name, code)
+		}
+		if name == "phone.js" && !strings.HasPrefix(hdr.Get("Content-Type"), "text/javascript") {
+			t.Fatalf("tipo de phone.js = %q", hdr.Get("Content-Type"))
+		}
+	}
+	if code, _, _ := getBody(t, c, base+"static/..%2Fphone.go", nil); code != 404 {
+		t.Fatalf("static fuera de la carpeta = %d", code)
+	}
+	if code, _, _ := getBody(t, c, base+"static/noexiste.js", nil); code != 404 {
+		t.Fatalf("static inexistente = %d", code)
 	}
 	for _, bad := range []string{
 		fmt.Sprintf("https://127.0.0.1:%d/m/%s/", a.peerPort, "0000000000000000"),

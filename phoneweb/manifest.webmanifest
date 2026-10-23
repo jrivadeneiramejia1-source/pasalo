@@ -1,0 +1,12 @@
+{
+  "name": "Pásalo",
+  "short_name": "Pásalo",
+  "description": "Pasa archivos de teléfono a teléfono por la misma red Wi-Fi, sin internet.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f6f7fb",
+  "theme_color": "#2f6df6",
+  "lang": "es",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

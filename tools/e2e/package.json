@@ -1,0 +1,14 @@
+{
+  "name": "pasalo-e2e",
+  "private": true,
+  "description": "Pruebas de punta a punta de la versión para teléfono (navegadores de verdad). No forman parte del programa.",
+  "scripts": {
+    "phones": "node phones.js",
+    "qr": "node qr.js"
+  },
+  "devDependencies": {
+    "jsqr": "1.4.0",
+    "playwright": "1.63.0",
+    "pngjs": "7.0.0"
+  }
+}

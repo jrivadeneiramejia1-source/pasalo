@@ -71,6 +71,7 @@ type App struct {
 	deepBusy  bool            // hay una búsqueda a fondo en curso
 	fw        FirewallView
 	phone     phoneShare
+	room      room
 }
 
 func (a *App) window() Window {
@@ -230,6 +231,7 @@ func newApp(dataDir string) *App {
 		nudge:     make(chan struct{}, 1),
 		win:       noWindow{},
 		phone:     phoneShare{token: randomID(8)},
+		room:      newRoom(),
 	}
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		log.Printf("no pude crear %s: %v", dataDir, err)
