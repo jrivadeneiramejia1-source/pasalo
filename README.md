@@ -38,6 +38,8 @@ Para quitarlo: *Quitar de Compartir* en Ajustes.
    una vez con la ventana azul de Windows; con cuenta sin permisos pide la clave de un administrador).
 2. En *Enviar* aparece **Buscar a fondo**, que revisa toda la red por si el router no deja pasar los anuncios.
 3. Si ves el equipo con un aviso naranja, el mensaje dice exactamente qué pasa (Firewall, Pásalo cerrado, otra red).
+   Si el equipo tiene un **antivirus con firewall propio** (ESET, Kaspersky, Avast…), «Arreglar conexión» no lo controla: hay que
+   permitir Pásalo (o los puertos TCP 47625-47634 y UDP 47625) en ese programa.
 4. Último recurso: escribir su dirección en *¿No aparece? Conéctalo con su dirección* (se ve en la pantalla Recibir del otro equipo).
 
 ### Si no están en la misma Wi-Fi

@@ -140,8 +140,8 @@ func whyUnreachable(kind, name string) string {
 	case "unreachable":
 		return "No hay camino hasta «" + name + "». ¿Están los dos en la misma red Wi-Fi o conectados por cable?"
 	}
-	return "Veo a «" + name + "» en la red, pero no puedo entrar. Casi siempre es el Firewall de Windows de ese equipo. " +
-		"Allá: abre Pásalo → Ajustes → «Arreglar conexión»."
+	return "Veo a «" + name + "» en la red, pero no puedo entrar. Casi siempre es el Firewall de Windows de ese equipo (o su antivirus). " +
+		"Allá: abre Pásalo → Ajustes → «Arreglar conexión». Si sigue igual, revisa que el antivirus deje pasar a Pásalo."
 }
 
 // ---------------------------------------------------------------- probar direcciones
