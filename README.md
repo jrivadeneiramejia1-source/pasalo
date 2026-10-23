@@ -1,8 +1,8 @@
 # Pásalo
 
-Pasa archivos y carpetas de un computador Windows a otro por la misma red (Wi-Fi o cable).
-Sin Bluetooth, sin cuentas, sin internet y sin servidor: los archivos van directo de un equipo al otro
-y se guardan en la carpeta que elijas. La app no guarda copias.
+Pasa archivos y carpetas de un computador Windows a otro por la misma red (Wi-Fi o cable), y también
+desde y hacia un teléfono. Sin cuentas, sin internet y sin servidor: los archivos van directo de un equipo
+al otro y se guardan en la carpeta que elijas. La app no guarda copias. No hay límite de tamaño.
 
 ## Cómo se usa
 
@@ -31,35 +31,66 @@ Windows solo muestra ahí programas "empaquetados". Pásalo registra un paquete 
 Registrar un paquete sin firmar exige el Modo de programador; no se instala nada fuera de tu usuario.
 Para quitarlo: *Quitar de Compartir* en Ajustes.
 
-Si no aparece el otro equipo: escribir su dirección en *¿No aparece? Conéctalo con su dirección*
-(se ve en la pantalla Recibir del otro equipo).
+## Si el otro equipo no aparece o no llega nada
+
+1. **En el equipo que recibe**, abre Pásalo → **Ajustes → Conexión → Arreglar conexión**. Casi siempre el problema es el
+   Firewall de Windows: Pásalo lo detecta, lo muestra en la pantalla *Recibir* y este botón lo arregla (pide confirmar
+   una vez con la ventana azul de Windows; con cuenta sin permisos pide la clave de un administrador).
+2. En *Enviar* aparece **Buscar a fondo**, que revisa toda la red por si el router no deja pasar los anuncios.
+3. Si ves el equipo con un aviso naranja, el mensaje dice exactamente qué pasa (Firewall, Pásalo cerrado, otra red).
+4. Último recurso: escribir su dirección en *¿No aparece? Conéctalo con su dirección* (se ve en la pantalla Recibir del otro equipo).
+
+### Si no están en la misma Wi-Fi
+
+Pásalo necesita que los dos equipos estén en la misma red. Sin router común hay tres salidas (también explicadas dentro de la app):
+**cable de red directo** entre los dos (el más rápido; Pásalo reconoce las direcciones automáticas 169.254.x.x),
+**zona Wi-Fi de Windows** (*Configuración → Red e Internet → Zona con cobertura inalámbrica móvil*) o **zona Wi-Fi del teléfono**.
+No se usa Bluetooth a propósito: es de 10 a 100 veces más lento que el Wi-Fi, hay que emparejar los equipos y
+fallaría justo con archivos pesados.
+
+## Desde y hacia un teléfono
+
+Sin instalar nada en el teléfono. En el computador:
+
+- **Recibir desde el teléfono:** pantalla *Recibir* → **Recibir desde un teléfono** → escanear el código QR con la cámara.
+- **Pasar archivos al teléfono:** pantalla *Enviar* → elegir archivos → **Enviar a un teléfono** → escanear el código.
+  Las carpetas se bajan como un solo `.zip`.
+
+El teléfono debe estar en la misma Wi-Fi. La primera vez el navegador avisa «La conexión no es privada»: es normal, Pásalo usa
+un certificado propio (los datos van cifrados y no salen a internet). Tocar **Avanzado → Continuar**. El código QR lleva
+una clave que cambia cada vez que se abre Pásalo; sin ella el servidor responde «no existe».
 
 ## Primer uso en Windows
 
 - **SmartScreen** ("Windows protegió su PC"): el programa no está firmado digitalmente. *Más información → Ejecutar de todas formas*.
 - **Firewall**: la primera vez Windows pide permiso de red. Marcar **Redes privadas** y *Permitir acceso*;
-  sin eso este equipo puede enviar, pero no recibir.
+  sin eso este equipo puede enviar, pero no recibir. Si se pulsó *Cancelar*, o el programa se movió de carpeta
+  (por ejemplo al instalarlo), usa **Ajustes → Conexión → Arreglar conexión**: crea reglas por puerto
+  (TCP 47625-47634 y UDP 47625, solo para la red local, en todos los perfiles) y borra las de «Bloquear».
 - Usa **WebView2** (viene con Windows 10/11 actualizado). Si falta, abre la interfaz con Edge o Chrome.
 
 ## Cómo funciona
 
 | Qué | Detalle |
 |---|---|
-| Búsqueda de equipos | UDP en la red local, puerto 47625. Solo anuncia el equipo mientras está en modo **Recibir**; solo busca mientras la pantalla **Enviar** está abierta. |
-| Transferencia | HTTPS (TLS 1.2+) en el puerto TCP 47625 (o el siguiente libre hasta 47634), certificado propio por equipo. Se compara la huella anunciada en la búsqueda. |
-| Seguridad al recibir | Solo acepta si está en modo **Recibir**; por defecto pide confirmación; ignora rutas con `..`, nombres reservados de Windows y nunca pisa archivos (agrega ` (1)`). |
+| Búsqueda de equipos | UDP en la red local, puerto 47625. Solo anuncia el equipo mientras está en modo **Recibir**; solo busca mientras la pantalla **Enviar** está abierta. El anuncio lleva **todas** las direcciones del equipo; antes de mostrarlo, Pásalo comprueba por TCP cuál de ellas responde de verdad, y si ninguna, lo marca «sin acceso» y explica por qué. Si en 6 segundos no aparece nadie, revisa la red directamente (**búsqueda a fondo**: solo redes locales, máximo un /24, puertos 47625-47629). |
+| Transferencia | HTTPS (TLS 1.2+) en el puerto TCP 47625 (o el siguiente libre hasta 47634), certificado propio por equipo. Se compara la huella anunciada en la búsqueda. Se suben **4 archivos a la vez**. |
+| Si se corta la conexión | El que recibe conserva lo ya guardado (archivo `.part`); el que envía pregunta hasta dónde llegó y **continúa desde ahí**, durante 2 minutos. Una conexión que se queda muda 30 s se corta y se reintenta. |
+| Seguridad al recibir | Solo acepta si está en modo **Recibir**; por defecto pide confirmación; revisa que **quepa en el disco** antes de empezar; ignora rutas con `..`, nombres reservados de Windows y nunca pisa archivos (agrega ` (1)`). |
+| Teléfono | Página web en el mismo puerto HTTPS, bajo `/m/<clave>/` (la clave va en el código QR). Reusa el mismo protocolo (incluida la reanudación); las descargas aceptan continuar un archivo cortado. |
 | Interfaz | Página local en `127.0.0.1:47611` con token; la ventana es WebView2. Nada de la interfaz sale del equipo. |
 | Una sola ventana | Si ya está abierto, el clic derecho y *Compartir* le mandan los archivos a esa ventana (`/api/open` en el puerto local, sin token pero sin aceptar peticiones de páginas web). |
 | Datos | `%AppData%\Pasalo` (nombre del equipo, carpeta de destino, certificado, registro `pasalo.log`). |
 
 ## Compilar
 
-Necesita [Go](https://go.dev/dl/) (la versión de `go.mod`). El receptor de Compartir ya viene compilado en `sharepkg/`;
-si tienes el SDK de .NET, `build` lo recompila. Desde PowerShell 7: `pwsh -File .\build.ps1`
+Necesita [Go](https://go.dev/dl/) (la versión de `go.mod`). El receptor de Compartir (C#) no se guarda en git: lo compila
+GitHub al hacer push (el `.exe` que baja de *Actions* ya lo trae) o `build` si tienes el SDK de .NET. Sin él, el programa
+funciona igual y simplemente no ofrece el botón *Compartir*. Desde PowerShell 7: `pwsh -File .\build.ps1`
 o, en Linux/macOS/WSL: `./build.sh`. Resultado: `dist/Pasalo.exe` (un solo archivo, sin instalador).
 
 ```bash
-go test -race ./...          # pruebas de envío, recepción, cancelación, descubrimiento y seguridad
+go test -race ./...          # envío, recepción, reanudar, cancelar, descubrimiento, Firewall, teléfono y seguridad
 go run . --no-window         # modo prueba: imprime la dirección y el token de la interfaz
 ```
 
@@ -76,6 +107,10 @@ sharepkg/        manifiesto y receptor ya compilado que se instalan al activar C
 app.go           estado de la aplicación y lo que ve la interfaz
 peer.go          protocolo entre equipos (recibir y enviar)
 discovery.go     búsqueda de equipos por UDP y por dirección IP
+reach.go         comprobar por TCP a qué direcciones se puede entrar, búsqueda a fondo, errores explicados
+firewall*.go     detectar el Firewall de Windows y «Arreglar conexión» (reglas por puerto, pide administrador)
+diskspace*.go    espacio libre del destino
+phone.go, phoneweb/  versión para teléfono: página, descargas, código QR
 ui.go            servidor local de la interfaz (API + eventos)
 window_windows.go, platform_windows.go, integration_windows.go
                  ventana WebView2, plan B con Edge, instalación en Windows
@@ -85,5 +120,8 @@ web/             interfaz (HTML, CSS, JS, tipografía e iconos, sin internet)
 ## Límites conocidos
 
 - Arrastrar archivos a la ventana todavía no está; se eligen con los botones o con el clic derecho.
-- Si se corta la conexión, el archivo se vuelve a enviar desde el principio (no reanuda).
+- Si se cierra Pásalo en el equipo que recibe a mitad de una transferencia, esa sesión se pierde (los `.part` quedan en la carpeta de destino y se pueden borrar).
 - El botón *Compartir* necesita el Modo de programador de Windows (paquete sin firmar) y que Pásalo esté instalado en este equipo.
+- Fuera de la misma red no funciona (no hay servidor intermedio, a propósito). Ver «Si no están en la misma Wi-Fi».
+- «Arreglar conexión» no puede saltarse una política de empresa que desactive las reglas locales del Firewall: ahí hay que pedírselo a quien administra el equipo.
+- La parte de Windows (Firewall, ventana, instalación) solo se puede probar en Windows; las pruebas automáticas la compilan y revisan, pero no la ejecutan.

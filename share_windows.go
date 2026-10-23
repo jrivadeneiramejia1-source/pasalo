@@ -16,7 +16,7 @@ import (
 
 const sharePackageName = "Pasalo.Compartir"
 
-func shareSupported() bool { return true }
+func shareSupported() bool { return shareExeEmbedded() }
 
 func shareDir() string { return filepath.Join(installDir(), "Compartir") }
 

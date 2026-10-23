@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
@@ -83,6 +84,10 @@ func (u *UIServer) serve(ln net.Listener) {
 	api("POST /api/dest", u.setDest)
 	api("POST /api/dest/pick", u.pickDest)
 	api("POST /api/scan", u.scan)
+	api("POST /api/scan/deep", u.deepScan)
+	api("POST /api/firewall/fix", u.fixFirewall)
+	api("POST /api/phone/share", u.phoneShare)
+	api("GET /api/qr", u.qr)
 	api("POST /api/manual", u.manual)
 	api("POST /api/send", u.send)
 	api("POST /api/incoming/respond", u.respond)
@@ -279,6 +284,9 @@ func (u *UIServer) receive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u.app.setReceiving(in.On)
+	if in.On {
+		go u.app.refreshFirewall() // por si cambió el permiso desde la última vez
+	}
 	ok(w)
 }
 
@@ -324,6 +332,19 @@ func (u *UIServer) scan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u.app.setScanning(in.On)
+	ok(w)
+}
+
+func (u *UIServer) deepScan(w http.ResponseWriter, r *http.Request) {
+	go u.app.deepScan(context.Background())
+	ok(w)
+}
+
+func (u *UIServer) fixFirewall(w http.ResponseWriter, r *http.Request) {
+	if err := u.app.fixFirewall(); err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
 	ok(w)
 }
 

@@ -429,3 +429,35 @@ main { max-width: 1060px; margin: 0 auto; padding: 28px 24px 56px; }
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
   .radar i { opacity: 0.25; }
 }
+
+/* ------------------------------------------------------------ conexión y teléfono */
+.find-more { display: flex; align-items: center; gap: 12px; margin-top: 14px; flex-wrap: wrap; }
+.find-more .hint { margin: 0; }
+.device .why { margin-top: 4px; font-size: 12.5px; line-height: 1.35; color: var(--warn); font-weight: 600; white-space: normal; }
+.device.is-blocked { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface)); }
+.device.is-blocked .fi { background: var(--warn-soft); color: var(--warn); }
+.device.is-blocked .go { color: var(--warn); }
+
+.fw-banner { display: flex; align-items: center; gap: 16px; margin-bottom: 18px; padding: 16px 18px; background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); border-radius: var(--r-lg); }
+.fw-banner .badge-ic { width: 46px; height: 46px; border-radius: 14px; background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); display: grid; place-items: center; font-size: 22px; flex: none; }
+.fw-banner .txt { flex: 1; min-width: 0; }
+.fw-banner b { display: block; font-weight: 800; }
+.fw-banner span { color: var(--ink-2); font-size: 14px; }
+@media (max-width: 740px) { .fw-banner { flex-wrap: wrap; } }
+
+.phone-card { margin-top: 20px; padding: 0; overflow: hidden; }
+.phone-card > summary { list-style: none; display: flex; align-items: center; gap: 14px; padding: 16px 20px; cursor: pointer; }
+.phone-card > summary::-webkit-details-marker { display: none; }
+.phone-card > summary .fi { width: 44px; height: 44px; border-radius: 14px; background: var(--coral-soft); color: var(--coral-text); display: grid; place-items: center; font-size: 20px; flex: none; }
+.phone-card > summary .grow { flex: 1; min-width: 0; }
+.phone-card > summary b { display: block; font-weight: 700; }
+.phone-card > summary span:not(.fi) { color: var(--ink-2); font-size: 13.5px; }
+.phone-card > summary .chev { transition: transform 0.2s var(--ease); color: var(--ink-3); }
+.phone-card[open] > summary .chev { transform: rotate(90deg); }
+.phone-card .phone-box { padding: 0 20px 20px; }
+.manual .phone-box { margin-top: 12px; }
+.phone-grid { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
+.qr { width: 180px; height: 180px; border-radius: 14px; border: 1px solid var(--line-strong); background: #fff; flex: none; image-rendering: pixelated; }
+.phone-steps { flex: 1; min-width: 200px; }
+.phone-steps .lead { font-weight: 600; margin-bottom: 4px; }
+.phone-steps .ips { justify-content: flex-start; }

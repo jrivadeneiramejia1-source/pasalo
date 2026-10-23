@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -33,7 +34,20 @@ const (
 	copyBufSize   = 1 << 20
 	offerWait     = 90 * time.Second
 	idleReadLimit = 60 * time.Second
+
+	spaceMargin  = 64 << 20          // se deja este margen libre en el disco de destino
+	offsetHeader = "X-Pasalo-Offset" // desde qué byte continúa un archivo que se cortó
 )
+
+// Variables (y no constantes) para poder acortarlas en las pruebas.
+var (
+	uploadWorkers = 4                // archivos que se suben a la vez
+	stallLimit    = 30 * time.Second // sin avanzar nada este tiempo, se corta ese intento y se reintenta
+	retryWindow   = 2 * time.Minute  // cuánto se insiste en reconectar antes de rendirse
+)
+
+// moveMu evita que dos archivos que terminan a la vez se pisen al tomar el mismo nombre libre.
+var moveMu sync.Mutex
 
 // ---------------------------------------------------------------- certificado propio
 
@@ -107,10 +121,19 @@ type offerReq struct {
 
 type offerResp struct {
 	Session string `json:"session"`
+	Resume  bool   `json:"resume,omitempty"` // este equipo sabe continuar archivos cortados
 }
 
 type errResp struct {
 	Error string `json:"error"`
+	Need  int64  `json:"need,omitempty"` // para "no_space": lo que hace falta
+	Free  int64  `json:"free,omitempty"` // para "no_space": lo que hay libre
+	Have  int64  `json:"have,omitempty"` // para "offset": lo que ya está guardado
+}
+
+type statusResp struct {
+	State string `json:"state"` // none | partial | done
+	Bytes int64  `json:"bytes"`
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -129,12 +152,60 @@ type recvSession struct {
 	rels     [][]string // segmentos ya saneados
 	top      map[string]string
 	saved    map[int]string
+	parts    map[int]string  // archivo temporal de cada archivo que está llegando
+	ups      map[int]*upload // conexión que está trayendo cada archivo ahora
+	counted  map[int]int64   // bytes de cada archivo que ya están sumados al progreso
 	mu       sync.Mutex
 	last     atomic.Int64 // unix nano de la última actividad
 	finished bool
 }
 
+// upload es la conexión que está trayendo un archivo. Si el otro equipo reconecta
+// mientras esta sigue "colgada" (pasa con el Wi-Fi), se le quita el turno.
+type upload struct {
+	rc         *http.ResponseController
+	done       chan struct{}
+	superseded atomic.Bool
+}
+
 func (s *recvSession) bump() { s.last.Store(time.Now().UnixNano()) }
+
+func (s *recvSession) isFinished() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.finished
+}
+
+// stopUpload corta la conexión anterior de un archivo (si la hay) y espera a que suelte el archivo.
+func (s *recvSession) stopUpload(idx int) bool {
+	s.mu.Lock()
+	prev := s.ups[idx]
+	s.mu.Unlock()
+	if prev == nil {
+		return true
+	}
+	prev.superseded.Store(true)
+	_ = prev.rc.SetReadDeadline(time.Now())
+	select {
+	case <-prev.done:
+		return true
+	case <-time.After(5 * time.Second):
+		return false
+	}
+}
+
+// removeParts borra los temporales de lo que no se alcanzó a terminar.
+func (s *recvSession) removeParts() {
+	s.mu.Lock()
+	parts := make([]string, 0, len(s.parts))
+	for _, p := range s.parts {
+		parts = append(parts, p)
+	}
+	s.mu.Unlock()
+	for _, p := range parts {
+		_ = os.Remove(p)
+	}
+}
 
 func (a *App) startPeerServer(preferred int) error {
 	tlsCfg := &tls.Config{
@@ -160,8 +231,10 @@ func (a *App) startPeerServer(preferred int) error {
 	mux.HandleFunc("GET /v1/info", a.handleInfo)
 	mux.HandleFunc("POST /v1/offer", a.handleOffer)
 	mux.HandleFunc("PUT /v1/upload/{sid}/{idx}", a.handleUpload)
+	mux.HandleFunc("GET /v1/status/{sid}/{idx}", a.handleStatus)
 	mux.HandleFunc("POST /v1/finish/{sid}", a.handleFinish)
 	mux.HandleFunc("POST /v1/cancel/{sid}", a.handleCancel)
+	a.phoneRoutes(mux)
 
 	srv := &http.Server{
 		Handler:           mux,
@@ -187,14 +260,14 @@ func (a *App) handleInfo(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleOffer(w http.ResponseWriter, r *http.Request) {
 	var req offerReq
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<20)).Decode(&req); err != nil || len(req.Files) == 0 {
-		writeJSON(w, 400, errResp{"oferta inválida"})
+		writeJSON(w, 400, errResp{Error: "oferta inválida"})
 		return
 	}
 	a.mu.Lock()
 	receiving, ask, dest := a.receiving, a.cfg.AskConfirm, a.cfg.DestDir
 	a.mu.Unlock()
 	if !receiving {
-		writeJSON(w, 409, errResp{"not_receiving"})
+		writeJSON(w, 409, errResp{Error: "not_receiving"})
 		return
 	}
 
@@ -202,7 +275,7 @@ func (a *App) handleOffer(w http.ResponseWriter, r *http.Request) {
 	names := make([]string, 0, 4)
 	for i, f := range req.Files {
 		if f.Size < 0 {
-			writeJSON(w, 400, errResp{"oferta inválida"})
+			writeJSON(w, 400, errResp{Error: "oferta inválida"})
 			return
 		}
 		total += f.Size
@@ -216,12 +289,23 @@ func (a *App) handleOffer(w http.ResponseWriter, r *http.Request) {
 	}
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
 
+	// Si no cabe, se avisa ya (a quien envía y a quien recibe) en vez de fallar a la mitad.
+	if free, err := a.freeSpace(dest); err == nil && total+spaceMargin > free {
+		msg := fmt.Sprintf("No hay espacio en el disco: %s quiere enviar %s y quedan %s libres", peerName, fmtBytes(total), fmtBytes(free))
+		t := &Transfer{ID: randomID(6), Dir: "recv", Peer: peerName, Status: "error", Err: msg,
+			Total: total, Files: len(req.Files), Dest: dest, Started: time.Now(), Ended: time.Now()}
+		a.addTransfer(t)
+		a.window().Attention()
+		writeJSON(w, 507, errResp{Error: "no_space", Need: total, Free: free})
+		return
+	}
+
 	if ask {
 		a.mu.Lock()
 		crowded := len(a.incoming) >= 5
 		a.mu.Unlock()
 		if crowded {
-			writeJSON(w, 429, errResp{"demasiadas solicitudes"})
+			writeJSON(w, 429, errResp{Error: "demasiadas solicitudes"})
 			return
 		}
 		in := &Incoming{
@@ -252,7 +336,7 @@ func (a *App) handleOffer(w http.ResponseWriter, r *http.Request) {
 		a.mu.Unlock()
 		a.touch()
 		if !accepted {
-			writeJSON(w, 403, errResp{"rejected"})
+			writeJSON(w, 403, errResp{Error: "rejected"})
 			return
 		}
 	}
@@ -262,13 +346,14 @@ func (a *App) handleOffer(w http.ResponseWriter, r *http.Request) {
 	dest = a.cfg.DestDir
 	a.mu.Unlock()
 	if err := os.MkdirAll(dest, 0o755); err != nil {
-		writeJSON(w, 500, errResp{"No pude abrir la carpeta de destino: " + err.Error()})
+		writeJSON(w, 500, errResp{Error: "No pude abrir la carpeta de destino: " + err.Error()})
 		return
 	}
 
 	s := &recvSession{
 		id: randomID(16), dest: dest, files: req.Files,
 		top: map[string]string{}, saved: map[int]string{},
+		parts: map[int]string{}, ups: map[int]*upload{}, counted: map[int]int64{},
 	}
 	s.bump()
 	for _, f := range req.Files {
@@ -285,7 +370,7 @@ func (a *App) handleOffer(w http.ResponseWriter, r *http.Request) {
 	a.sessions[s.id] = s
 	a.mu.Unlock()
 	a.addTransfer(t)
-	writeJSON(w, 200, offerResp{Session: s.id})
+	writeJSON(w, 200, offerResp{Session: s.id, Resume: true})
 }
 
 func (a *App) session(id string) *recvSession {
@@ -294,12 +379,13 @@ func (a *App) session(id string) *recvSession {
 	return a.sessions[id]
 }
 
+// activityReader lee lo que llega por la red: marca actividad, respeta la
+// cancelación y le pone un plazo a cada lectura para no esperar para siempre.
 type activityReader struct {
 	r  io.Reader
 	s  *recvSession
 	rc *http.ResponseController
 	t  *Transfer
-	a  *App
 }
 
 func (ar *activityReader) Read(p []byte) (int, error) {
@@ -309,86 +395,206 @@ func (ar *activityReader) Read(p []byte) (int, error) {
 	_ = ar.rc.SetReadDeadline(time.Now().Add(idleReadLimit))
 	n, err := ar.r.Read(p)
 	if n > 0 {
-		ar.t.done.Add(int64(n))
 		ar.s.bump()
-		ar.a.touch()
+	}
+	return n, err
+}
+
+// diskWriter escribe en el archivo y suma al progreso solo lo que de verdad quedó
+// guardado. Si falla, el error es del disco (y no de la red) y se anota aparte.
+type diskWriter struct {
+	f       *os.File
+	t       *Transfer
+	a       *App
+	written int64
+	err     error
+}
+
+func (d *diskWriter) Write(p []byte) (int, error) {
+	n, err := d.f.Write(p)
+	if n > 0 {
+		d.written += int64(n)
+		d.t.done.Add(int64(n))
+		d.a.touch()
+	}
+	if err != nil {
+		d.err = err
 	}
 	return n, err
 }
 
 var errCanceled = errors.New("cancelado")
 
+func (a *App) setNote(t *Transfer, note string) {
+	a.mu.Lock()
+	changed := t.Note != note
+	t.Note = note
+	a.mu.Unlock()
+	if changed {
+		a.touch()
+	}
+}
+
 func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 	s := a.session(r.PathValue("sid"))
 	if s == nil {
-		writeJSON(w, 404, errResp{"sesión desconocida"})
+		writeJSON(w, 404, errResp{Error: "sesión desconocida"})
 		return
 	}
 	idx, err := strconv.Atoi(r.PathValue("idx"))
 	if err != nil || idx < 0 || idx >= len(s.files) {
-		writeJSON(w, 400, errResp{"archivo inválido"})
+		writeJSON(w, 400, errResp{Error: "archivo inválido"})
 		return
 	}
-	if r.ContentLength != s.files[idx].Size {
-		writeJSON(w, 400, errResp{"tamaño inesperado"})
+	size := s.files[idx].Size
+	var off int64
+	if h := r.Header.Get(offsetHeader); h != "" {
+		if off, err = strconv.ParseInt(h, 10, 64); err != nil || off < 0 || off > size {
+			writeJSON(w, 400, errResp{Error: "desde dónde continuar es inválido"})
+			return
+		}
+	}
+	if r.ContentLength != size-off {
+		writeJSON(w, 400, errResp{Error: "tamaño inesperado"})
 		return
 	}
 	s.mu.Lock()
-	if s.finished || s.t.canceled.Load() {
-		s.mu.Unlock()
-		writeJSON(w, 410, errResp{"transferencia terminada"})
+	_, already := s.saved[idx]
+	ended := s.finished || s.t.canceled.Load()
+	s.mu.Unlock()
+	if ended {
+		writeJSON(w, 410, errResp{Error: "transferencia terminada"})
 		return
 	}
-	s.mu.Unlock()
+	if already { // ya estaba guardado (la respuesta anterior se perdió)
+		writeJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
 	s.bump()
+
+	// si una conexión anterior de este mismo archivo sigue colgada, se le quita el turno
+	if !s.stopUpload(idx) {
+		writeJSON(w, 409, errResp{Error: "ocupado"})
+		return
+	}
+	up := &upload{rc: http.NewResponseController(w), done: make(chan struct{})}
+	s.mu.Lock()
+	if s.ups[idx] != nil {
+		s.mu.Unlock()
+		writeJSON(w, 409, errResp{Error: "ocupado"})
+		return
+	}
+	s.ups[idx] = up
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		if s.ups[idx] == up {
+			delete(s.ups, idx)
+		}
+		s.mu.Unlock()
+		close(up.done)
+	}()
 
 	final, err := s.targetPath(idx)
 	if err != nil {
-		writeJSON(w, 400, errResp{err.Error()})
+		writeJSON(w, 400, errResp{Error: err.Error()})
 		return
 	}
 	a.mu.Lock()
 	s.t.Current = s.files[idx].Name
 	a.mu.Unlock()
-	a.touch()
+	a.setNote(s.t, "")
 
 	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
 		a.failRecv(s, "No pude crear la carpeta: "+err.Error())
-		writeJSON(w, 500, errResp{err.Error()})
+		writeJSON(w, 500, errResp{Error: err.Error()})
 		return
 	}
-	part := final + ".pasalo-" + s.id[:6] + ".part"
-	f, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		a.failRecv(s, "No pude guardar el archivo: "+err.Error())
-		writeJSON(w, 500, errResp{err.Error()})
-		return
+	s.mu.Lock()
+	part := s.parts[idx]
+	if part == "" {
+		part = final + ".pasalo-" + s.id[:6] + "-" + strconv.Itoa(idx) + ".part"
+		s.parts[idx] = part
 	}
-	rc := http.NewResponseController(w)
-	ar := &activityReader{r: r.Body, s: s, rc: rc, t: s.t, a: a}
-	before := s.t.done.Load()
-	n, cerr := io.CopyBuffer(struct{ io.Writer }{f}, ar, make([]byte, copyBufSize)) // el envoltorio fuerza el búfer de 1 MB
-	if cerr == nil && n != s.files[idx].Size {
-		cerr = io.ErrUnexpectedEOF
-	}
-	if e := f.Close(); cerr == nil {
-		cerr = e
-	}
-	if cerr != nil {
-		_ = os.Remove(part)
-		s.t.done.Store(before)
-		if s.t.canceled.Load() {
-			writeJSON(w, 410, errResp{"cancelado"})
+	s.mu.Unlock()
+
+	flags := os.O_WRONLY | os.O_CREATE
+	if off > 0 {
+		st, serr := os.Stat(part)
+		if serr != nil || st.Size() != off {
+			var have int64
+			if serr == nil {
+				have = st.Size()
+			}
+			writeJSON(w, 409, errResp{Error: "offset", Have: have})
 			return
 		}
-		a.failRecv(s, describeRecvError(cerr))
-		writeJSON(w, 500, errResp{cerr.Error()})
+	} else {
+		flags |= os.O_TRUNC
+	}
+	f, err := os.OpenFile(part, flags, 0o644)
+	if err != nil {
+		a.failRecv(s, "No pude guardar el archivo: "+describeDiskError(err))
+		writeJSON(w, 500, errResp{Error: err.Error()})
 		return
 	}
+	if off > 0 {
+		if _, err := f.Seek(off, io.SeekStart); err != nil {
+			f.Close()
+			a.failRecv(s, "No pude guardar el archivo: "+describeDiskError(err))
+			writeJSON(w, 500, errResp{Error: err.Error()})
+			return
+		}
+	}
+	// el progreso refleja lo que ya hay guardado de este archivo
+	s.mu.Lock()
+	s.t.done.Add(off - s.counted[idx])
+	s.counted[idx] = off
+	s.mu.Unlock()
+	a.touch()
+
+	dw := &diskWriter{f: f, t: s.t, a: a}
+	ar := &activityReader{r: r.Body, s: s, rc: up.rc, t: s.t}
+	n, cerr := io.CopyBuffer(dw, ar, make([]byte, copyBufSize))
+	if cerr == nil && off+n != size {
+		cerr = io.ErrUnexpectedEOF
+	}
+	closeErr := f.Close()
+	s.mu.Lock()
+	s.counted[idx] = off + dw.written
+	s.mu.Unlock()
+
+	switch {
+	case cerr == nil && closeErr == nil:
+		// todo el archivo llegó
+	case dw.err != nil || (cerr == nil && closeErr != nil):
+		// el problema es del disco (lleno, sin permiso...): no tiene sentido reintentar
+		_ = os.Remove(part)
+		if closeErr != nil && dw.err == nil {
+			dw.err = closeErr
+		}
+		a.failRecv(s, "No pude guardar el archivo: "+describeDiskError(dw.err))
+		writeJSON(w, 500, errResp{Error: dw.err.Error()})
+		return
+	case s.t.canceled.Load() || s.isFinished():
+		_ = os.Remove(part)
+		writeJSON(w, 410, errResp{Error: "cancelado"})
+		return
+	case up.superseded.Load():
+		return // el otro equipo reconectó: sigue la conexión nueva, con lo ya guardado
+	default:
+		// se cortó la conexión: lo recibido se conserva para continuar desde ahí
+		a.setNote(s.t, "Se cortó la conexión. Esperando que el otro equipo reconecte…")
+		writeJSON(w, 500, errResp{Error: cerr.Error()})
+		return
+	}
+
+	moveMu.Lock()
 	final, err = moveUnique(part, final)
+	moveMu.Unlock()
 	if err != nil {
-		a.failRecv(s, "No pude terminar de guardar el archivo: "+err.Error())
-		writeJSON(w, 500, errResp{err.Error()})
+		a.failRecv(s, "No pude terminar de guardar el archivo: "+describeDiskError(err))
+		writeJSON(w, 500, errResp{Error: err.Error()})
 		return
 	}
 	if mt := s.files[idx].MTime; mt > 0 {
@@ -397,6 +603,7 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	s.saved[idx] = final
+	delete(s.parts, idx)
 	s.mu.Unlock()
 	s.t.filesDone.Add(1)
 	a.mu.Lock()
@@ -406,6 +613,61 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 	a.mu.Unlock()
 	a.touch()
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// handleStatus le dice al que envía cuánto de un archivo ya está guardado, para
+// continuar desde ahí si se cortó la conexión.
+func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
+	s := a.session(r.PathValue("sid"))
+	if s == nil {
+		writeJSON(w, 404, errResp{Error: "sesión desconocida"})
+		return
+	}
+	idx, err := strconv.Atoi(r.PathValue("idx"))
+	if err != nil || idx < 0 || idx >= len(s.files) {
+		writeJSON(w, 400, errResp{Error: "archivo inválido"})
+		return
+	}
+	s.bump()
+	s.stopUpload(idx) // si aún hay una conexión anterior colgada, se suelta para ver el tamaño real
+	s.mu.Lock()
+	_, done := s.saved[idx]
+	part := s.parts[idx]
+	s.mu.Unlock()
+	switch {
+	case done:
+		writeJSON(w, 200, statusResp{State: "done", Bytes: s.files[idx].Size})
+	case part == "":
+		writeJSON(w, 200, statusResp{State: "none"})
+	default:
+		st, err := os.Stat(part)
+		if err != nil {
+			writeJSON(w, 200, statusResp{State: "none"})
+			return
+		}
+		writeJSON(w, 200, statusResp{State: "partial", Bytes: st.Size()})
+	}
+}
+
+// describeDiskError traduce los errores de disco más comunes.
+func describeDiskError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.ToLower(err.Error())
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		switch uintptr(errno) {
+		case 112, uintptr(syscall.ENOSPC): // ERROR_DISK_FULL en Windows
+			return "el disco está lleno"
+		case 5, uintptr(syscall.EACCES): // acceso denegado
+			return "no hay permiso para escribir en esa carpeta"
+		}
+	}
+	if strings.Contains(msg, "no space") || strings.Contains(msg, "disk full") {
+		return "el disco está lleno"
+	}
+	return err.Error()
 }
 
 func describeRecvError(err error) string {
@@ -425,6 +687,7 @@ func (a *App) failRecv(s *recvSession, msg string) {
 	s.mu.Unlock()
 	a.setStatus(s.t, "error", msg)
 	a.dropSession(s)
+	s.removeParts()
 }
 
 func (a *App) dropSession(s *recvSession) {
@@ -436,7 +699,7 @@ func (a *App) dropSession(s *recvSession) {
 func (a *App) handleFinish(w http.ResponseWriter, r *http.Request) {
 	s := a.session(r.PathValue("sid"))
 	if s == nil {
-		writeJSON(w, 404, errResp{"sesión desconocida"})
+		writeJSON(w, 404, errResp{Error: "sesión desconocida"})
 		return
 	}
 	s.mu.Lock()
@@ -446,7 +709,8 @@ func (a *App) handleFinish(w http.ResponseWriter, r *http.Request) {
 	if !complete {
 		a.setStatus(s.t, "error", "Faltaron archivos por recibir")
 		a.dropSession(s)
-		writeJSON(w, 409, errResp{"incompleto"})
+		s.removeParts()
+		writeJSON(w, 409, errResp{Error: "incompleto"})
 		return
 	}
 	a.mu.Lock()
@@ -483,6 +747,7 @@ func (a *App) cancelRecv(s *recvSession, msg string) {
 	s.mu.Unlock()
 	a.setStatus(s.t, "canceled", msg)
 	a.dropSession(s)
+	s.removeParts()
 }
 
 func (a *App) sessionJanitor() {
@@ -681,7 +946,7 @@ func newPeerClient(verify func(fp string) error) *http.Client {
 		TLSNextProto:        map[string]func(string, *tls.Conn) http.RoundTripper{},
 		DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 15 * time.Second}).DialContext,
 		TLSHandshakeTimeout: 8 * time.Second,
-		MaxIdleConnsPerHost: 2,
+		MaxIdleConnsPerHost: uploadWorkers + 1,
 		IdleConnTimeout:     30 * time.Second,
 		DisableCompression:  true,
 	}
@@ -750,10 +1015,15 @@ func expandSelection(items []*FileItem) ([]sendFile, int, error) {
 	return out, skipped, nil
 }
 
+// progressReader lee el archivo y suma lo enviado al progreso. Anota el último
+// momento en que avanzó para poder detectar una conexión que se quedó muda.
 type progressReader struct {
-	r io.Reader
-	t *Transfer
-	a *App
+	r       io.Reader
+	t       *Transfer
+	a       *App
+	counted *int64 // bytes de este archivo ya sumados al progreso
+	last    atomic.Int64
+	readErr error // error al leer el archivo local (no es de la red)
 }
 
 // slowKBps limita la velocidad de envío; solo se usa para pruebas y capturas
@@ -770,7 +1040,12 @@ func (p *progressReader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
 	if n > 0 {
 		p.t.done.Add(int64(n))
+		*p.counted += int64(n)
+		p.last.Store(time.Now().UnixNano())
 		p.a.touch()
+	}
+	if err != nil && err != io.EOF {
+		p.readErr = err
 	}
 	return n, err
 }
@@ -810,8 +1085,26 @@ func (a *App) startSend(deviceID string) (*Transfer, error) {
 	return t, nil
 }
 
+// fatalError es un fallo que no se arregla reintentando (el archivo cambió, el
+// otro equipo canceló, no hay espacio...).
+type fatalError struct{ msg string }
+
+func (e *fatalError) Error() string { return e.msg }
+
+func fatal(format string, args ...any) error { return &fatalError{fmt.Sprintf(format, args...)} }
+
+func isFatal(err error) bool {
+	var fe *fatalError
+	return errors.As(err, &fe) || errors.Is(err, errPeerCanceled)
+}
+
+// errOffset: el otro equipo tiene guardado un tramo distinto al que se esperaba.
+type errOffset struct{ have int64 }
+
+func (e *errOffset) Error() string { return "el otro equipo tiene guardado otro tramo del archivo" }
+
 func (a *App) runSend(ctx context.Context, t *Transfer, dev Device, items []*FileItem) {
-	files, _, err := expandSelection(items)
+	files, skipped, err := expandSelection(items)
 	if err != nil {
 		a.setStatus(t, "error", err.Error())
 		return
@@ -825,10 +1118,27 @@ func (a *App) runSend(ctx context.Context, t *Transfer, dev Device, items []*Fil
 		total += f.size
 	}
 	a.mu.Lock()
-	t.Total, t.Files = total, len(files)
+	t.Total, t.Files, t.Skipped = total, len(files), skipped
 	t.Status = "waiting"
 	a.mu.Unlock()
 	a.touch()
+
+	// Se comprueba el camino justo ahora: si no se puede entrar al otro equipo, se
+	// explica por qué en vez de dejar el envío esperando.
+	pr, err := a.resolveDevice(ctx, dev)
+	if err != nil {
+		if ctx.Err() != nil {
+			a.setStatus(t, "canceled", "Cancelaste el envío")
+			return
+		}
+		a.setStatus(t, "error", whyUnreachable(netErrKind(err), dev.Name))
+		return
+	}
+	if pr.info.ID != dev.ID {
+		a.setStatus(t, "error", "En esa dirección ahora hay otro equipo. Vuelve a buscar en la lista.")
+		return
+	}
+	dev.Addr = pr.host
 
 	client := a.peerClient(dev.FP)
 	base := "https://" + net.JoinHostPort(dev.Addr, strconv.Itoa(dev.Port))
@@ -840,7 +1150,7 @@ func (a *App) runSend(ctx context.Context, t *Transfer, dev Device, items []*Fil
 		case t.canceled.Load() || errors.Is(err, context.Canceled):
 			a.setStatus(t, "canceled", "Cancelaste el envío")
 		default:
-			a.setStatus(t, "error", describeSendError(err))
+			a.setStatus(t, "error", describeSendError(err, dev.Name))
 			if session != "" {
 				postCancel(client, base, session)
 			}
@@ -861,16 +1171,22 @@ func (a *App) runSend(ctx context.Context, t *Transfer, dev Device, items []*Fil
 	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	resp.Body.Close()
+	canResume := false
 	switch resp.StatusCode {
 	case 200:
 		var or offerResp
 		_ = json.Unmarshal(raw, &or)
-		session = or.Session
+		session, canResume = or.Session, or.Resume
 	case 403:
 		a.setStatus(t, "rejected", "Rechazaron la transferencia")
 		return
 	case 409:
 		a.setStatus(t, "error", dev.Name+" ya no está en modo Recibir")
+		return
+	case 507:
+		var er errResp
+		_ = json.Unmarshal(raw, &er)
+		a.setStatus(t, "error", fmt.Sprintf("No alcanza el espacio en «%s»: hacen falta %s y tiene %s libres.", dev.Name, fmtBytes(er.Need), fmtBytes(er.Free)))
 		return
 	default:
 		var er errResp
@@ -892,22 +1208,57 @@ func (a *App) runSend(ctx context.Context, t *Transfer, dev Device, items []*Fil
 	a.mu.Unlock()
 	a.touch()
 
-	for i, f := range files {
-		if err := ctx.Err(); err != nil {
-			fail(err)
-			return
-		}
-		a.mu.Lock()
-		t.Current = f.rel
-		a.mu.Unlock()
-		a.touch()
-		if err := a.uploadOne(ctx, client, base, session, i, f, t); err != nil {
-			fail(err)
-			return
-		}
-		t.filesDone.Add(1)
-		a.touch()
+	// Varios archivos a la vez: con muchos archivos chicos la espera de cada uno
+	// pesa más que los datos, y así el Wi-Fi no se queda ocioso.
+	wctx, wcancel := context.WithCancel(ctx)
+	defer wcancel()
+	var firstErr error
+	var once sync.Once
+	var wg sync.WaitGroup
+	jobs := make(chan int)
+	workers := uploadWorkers
+	if len(files) < workers {
+		workers = len(files)
 	}
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				if wctx.Err() != nil {
+					continue
+				}
+				a.mu.Lock()
+				t.Current = files[i].rel
+				a.mu.Unlock()
+				a.touch()
+				if err := a.uploadFile(wctx, client, base, session, i, files[i], t, canResume); err != nil {
+					once.Do(func() { firstErr = err; wcancel() })
+					continue
+				}
+				t.filesDone.Add(1)
+				a.touch()
+			}
+		}()
+	}
+feed:
+	for i := range files {
+		select {
+		case jobs <- i:
+		case <-wctx.Done():
+			break feed
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	if firstErr == nil && ctx.Err() != nil {
+		firstErr = ctx.Err()
+	}
+	if firstErr != nil {
+		fail(firstErr)
+		return
+	}
+
 	req, _ = http.NewRequestWithContext(ctx, "POST", base+"/v1/finish/"+session, nil)
 	resp, err = client.Do(req)
 	if err != nil {
@@ -936,49 +1287,190 @@ func postCancel(c *http.Client, base, sid string) {
 	}
 }
 
-func (a *App) uploadOne(ctx context.Context, c *http.Client, base, sid string, idx int, f sendFile, t *Transfer) error {
+// uploadFile sube un archivo. Si la conexión se corta (Wi-Fi que se va un
+// momento, cable flojo), pregunta hasta dónde llegó y continúa desde ahí, en
+// vez de empezar de cero; se rinde si en un par de minutos no hay avance.
+func (a *App) uploadFile(ctx context.Context, c *http.Client, base, sid string, idx int, f sendFile, t *Transfer, canResume bool) error {
+	var counted int64 // bytes de este archivo ya sumados al progreso
+	var offset int64
+	var firstFail time.Time
+	pause := time.Second
+	for {
+		t.done.Add(offset - counted)
+		counted = offset
+		before := counted
+		err := a.uploadAttempt(ctx, c, base, sid, idx, f, t, offset, &counted)
+		if err == nil {
+			a.setNote(t, "")
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var eo *errOffset
+		if errors.As(err, &eo) { // el otro equipo dice cuánto tiene: se continúa desde ahí
+			offset = eo.have
+			continue
+		}
+		if isFatal(err) || !canResume {
+			return err
+		}
+		if counted > before {
+			firstFail = time.Time{} // avanzó algo: el plazo empieza de nuevo
+			pause = time.Second
+		}
+		if firstFail.IsZero() {
+			firstFail = time.Now()
+		}
+		if time.Since(firstFail) > retryWindow {
+			return err
+		}
+		a.setNote(t, "Se cortó la conexión. Reconectando…")
+		select {
+		case <-time.After(pause):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if pause < 5*time.Second {
+			pause += time.Second
+		}
+		st, serr := a.fetchStatus(ctx, c, base, sid, idx)
+		switch {
+		case serr != nil && isFatal(serr):
+			return serr
+		case serr != nil:
+			// no se pudo preguntar (sigue sin red): se vuelve a intentar con lo mismo
+		case st.State == "done":
+			t.done.Add(f.size - counted)
+			counted = f.size
+			a.setNote(t, "")
+			return nil
+		case st.State == "partial":
+			offset = st.Bytes
+		default:
+			offset = 0
+		}
+	}
+}
+
+func (a *App) fetchStatus(ctx context.Context, c *http.Client, base, sid string, idx int) (statusResp, error) {
+	var st statusResp
+	cx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cx, "GET", fmt.Sprintf("%s/v1/status/%s/%d", base, sid, idx), nil)
+	if err != nil {
+		return st, err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return st, err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case 200:
+		err = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&st)
+		return st, err
+	case 404, 410:
+		return st, fatal("El otro equipo cerró la transferencia")
+	}
+	return st, fmt.Errorf("el otro equipo respondió %d", resp.StatusCode)
+}
+
+// uploadAttempt hace un intento de subir el archivo desde offset hasta el final.
+func (a *App) uploadAttempt(ctx context.Context, c *http.Client, base, sid string, idx int, f sendFile, t *Transfer, offset int64, counted *int64) error {
 	fh, err := os.Open(f.abs)
 	if err != nil {
-		return fmt.Errorf("no pude leer «%s»: %w", filepath.Base(f.abs), err)
+		return fatal("no pude leer «%s»: %v", filepath.Base(f.abs), err)
 	}
 	defer fh.Close()
-	var rd io.Reader = &progressReader{r: fh, t: t, a: a}
-	if f.size == 0 {
+	if st, e := fh.Stat(); e == nil && st.Size() != f.size {
+		return fatal("«%s» cambió mientras se enviaba. Vuelve a enviarlo.", filepath.Base(f.abs))
+	}
+	if offset > 0 {
+		if _, err := fh.Seek(offset, io.SeekStart); err != nil {
+			return fatal("no pude leer «%s»: %v", filepath.Base(f.abs), err)
+		}
+	}
+	actx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	pr := &progressReader{r: fh, t: t, a: a, counted: counted}
+	pr.last.Store(time.Now().UnixNano())
+	// vigila que los datos sigan avanzando; si se quedan quietos, se corta el intento
+	stopWatch := make(chan struct{})
+	defer close(stopWatch)
+	go func() {
+		tk := time.NewTicker(time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-stopWatch:
+				return
+			case <-tk.C:
+				if time.Since(time.Unix(0, pr.last.Load())) > stallLimit {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	remain := f.size - offset
+	var rd io.Reader = pr
+	if remain == 0 {
 		rd = http.NoBody
 	}
-	req, err := http.NewRequestWithContext(ctx, "PUT", fmt.Sprintf("%s/v1/upload/%s/%d", base, sid, idx), rd)
+	req, err := http.NewRequestWithContext(actx, "PUT", fmt.Sprintf("%s/v1/upload/%s/%d", base, sid, idx), rd)
 	if err != nil {
 		return err
 	}
-	req.ContentLength = f.size
+	req.ContentLength = remain
 	req.Header.Set("Content-Type", "application/octet-stream")
+	if offset > 0 {
+		req.Header.Set(offsetHeader, strconv.FormatInt(offset, 10))
+	}
 	resp, err := c.Do(req)
 	if err != nil {
+		switch {
+		case pr.readErr != nil:
+			return fatal("no pude leer «%s»: %v", filepath.Base(f.abs), pr.readErr)
+		case strings.Contains(err.Error(), "ContentLength="):
+			return fatal("«%s» cambió mientras se enviaba. Vuelve a enviarlo.", filepath.Base(f.abs))
+		}
 		return err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	switch resp.StatusCode {
 	case 200:
 		return nil
+	case 409:
+		var er errResp
+		if json.Unmarshal(raw, &er) == nil && er.Error == "offset" {
+			return &errOffset{have: er.Have}
+		}
+		return fmt.Errorf("el otro equipo está ocupado con ese archivo")
 	case 410:
 		return errPeerCanceled
+	case 404:
+		return fatal("El otro equipo cerró la transferencia")
+	case 400, 403:
+		return fatal("el otro equipo no aceptó «%s» (%d)", filepath.Base(f.abs), resp.StatusCode)
 	}
-	return fmt.Errorf("el otro equipo no pudo guardar «%s» (%d)", filepath.Base(f.abs), resp.StatusCode)
+	var er errResp
+	_ = json.Unmarshal(raw, &er)
+	return fmt.Errorf("el otro equipo no pudo guardar «%s» (%d) %s", filepath.Base(f.abs), resp.StatusCode, er.Error)
 }
 
-func describeSendError(err error) string {
-	var ne net.Error
-	msg := err.Error()
-	switch {
-	case strings.Contains(msg, "huella"):
-		return "El equipo cambió de identidad. Vuelve a buscarlo en la lista."
-	case errors.As(err, &ne) && ne.Timeout():
-		return "No pude conectar con el otro equipo (se acabó el tiempo). ¿Siguen en la misma red? Revisa el Firewall de Windows."
-	case strings.Contains(msg, "connection refused"), strings.Contains(msg, "actively refused"):
-		return "El otro equipo rechazó la conexión. ¿Sigue abierto Pásalo en modo Recibir?"
-	case strings.Contains(msg, "no pude leer"), strings.Contains(msg, "no pudo guardar"):
-		return msg
+func describeSendError(err error, peer string) string {
+	var fe *fatalError
+	if errors.As(err, &fe) {
+		return fe.msg
 	}
-	return "Se interrumpió la conexión: " + msg
+	switch k := netErrKind(err); k {
+	case "identity", "refused", "unreachable":
+		return whyUnreachable(k, peer)
+	case "timeout":
+		return "Se perdió la conexión con «" + peer + "» y no volvió. Revisa que sigan en la misma red y que Pásalo siga abierto allá."
+	}
+	return "Se interrumpió la conexión: " + err.Error()
 }

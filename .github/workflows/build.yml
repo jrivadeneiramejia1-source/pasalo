@@ -5,6 +5,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+env:
+  VERSION: "1.2.0"
+
 jobs:
   windows-exe:
     runs-on: ubuntu-latest
@@ -13,13 +16,21 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      # El receptor del botón «Compartir» (C#) no se guarda en el repositorio
+      # (.gitignore ignora los .exe): se compila aquí y se mete en el paquete.
+      - name: Compilar receptor de Compartir (C#)
+        run: |
+          dotnet build share -c Release -nologo -v q
+          cp share/bin/Release/net48/PasaloShare.exe sharepkg/
       - run: go vet ./...
-      - run: go test -count=1 ./...
+      - name: Revisar también el código de Windows
+        run: GOOS=windows GOARCH=amd64 go vet ./...
+      - run: go test -count=1 -race ./...
       - name: Compilar para Windows
         run: |
           mkdir -p dist
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
-            go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=1.1.0" -o dist/Pasalo.exe .
+            go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=${VERSION}" -o dist/Pasalo.exe .
       - uses: actions/upload-artifact@v4
         with:
           name: Pasalo-windows-x64

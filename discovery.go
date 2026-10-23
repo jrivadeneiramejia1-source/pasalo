@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"net/http"
 	"os"
 	"runtime"
 	"strconv"
@@ -37,6 +36,9 @@ type beacon struct {
 	Port int    `json:"port"`
 	FP   string `json:"fp"`
 	Rx   bool   `json:"rx"`
+	// IPs son todas las direcciones del equipo: así, si el anuncio sale por un
+	// adaptador raro (VPN, máquina virtual), los demás igual saben cómo llegar.
+	IPs []string `json:"ips,omitempty"`
 }
 
 func (a *App) startDiscovery(port int, extra string) {
@@ -98,10 +100,11 @@ func (d *Discovery) selfBeacon(t string) []byte {
 	a := d.app
 	a.mu.Lock()
 	b := beacon{
-		App: "pasalo", V: 1, T: t, ID: a.cfg.DeviceID, Name: a.cfg.DeviceName,
+		App: "pasalo", V: 2, T: t, ID: a.cfg.DeviceID, Name: a.cfg.DeviceName,
 		OS: runtime.GOOS, Port: a.peerPort, FP: a.fp, Rx: a.receiving,
 	}
 	a.mu.Unlock()
+	b.IPs = a.ips()
 	raw, _ := json.Marshal(b)
 	return raw
 }
@@ -144,8 +147,12 @@ func (d *Discovery) readLoop() {
 				d.send(d.selfBeacon("ann"), []*net.UDPAddr{ua})
 			}
 		case "ann":
+			if b.Port < 1 || b.Port > 65535 {
+				continue
+			}
 			if b.Rx {
-				a.seenDevice(&Device{ID: b.ID, Name: cleanName(b.Name), OS: b.OS, Addr: ua.IP.String(), Port: b.Port, FP: b.FP})
+				addrs := candidateAddrs(ua.IP, b.IPs)
+				a.seenDevice(&Device{ID: b.ID, Name: cleanName(b.Name), OS: cleanOS(b.OS), Addr: addrs[0], Addrs: addrs, Port: b.Port, FP: b.FP, Via: "udp"})
 			} else {
 				a.forgetDevice(b.ID)
 			}
@@ -164,18 +171,68 @@ func cleanName(s string) string {
 	return s
 }
 
+// seenDevice anota (o refresca) un equipo visto en la red y, si todavía no se
+// sabe si se le puede entrar por TCP, lo comprueba en segundo plano.
 func (a *App) seenDevice(d *Device) {
 	d.LastSeen = time.Now()
+	if len(d.Addrs) == 0 {
+		d.Addrs = []string{d.Addr}
+	}
 	a.mu.Lock()
 	old, existed := a.devices[d.ID]
+	changed := !existed
+	d.Reach, d.ReachWhy = orStr(d.Reach, "checking"), ""
 	if existed {
 		d.Manual = d.Manual || old.Manual
+		if d.Via == "" {
+			d.Via = old.Via
+		}
+		// misma dirección y mismo puerto que la última vez: se conserva lo ya comprobado
+		if old.Port == d.Port && old.FP == d.FP && contains(d.Addrs, old.Addr) && d.Reach == "checking" {
+			d.Addr, d.Reach, d.ReachWhy, d.checked = old.Addr, old.Reach, old.ReachWhy, old.checked
+		}
+		changed = old.Name != d.Name || old.Addr != d.Addr || old.Port != d.Port || old.Reach != d.Reach || !sameStrings(old.Addrs, d.Addrs)
 	}
 	a.devices[d.ID] = d
+	verify := d.Reach != "ok" && needsVerify(d) && !a.verifying[d.ID]
+	if verify {
+		a.verifying[d.ID] = true
+	}
 	a.mu.Unlock()
-	if !existed || old.Name != d.Name || old.Addr != d.Addr || old.Port != d.Port {
+	if verify {
+		go a.verifyDevice(d.ID)
+	}
+	if changed {
 		a.touch()
 	}
+}
+
+func orStr(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func sameStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *App) forgetDevice(id string) {
@@ -199,6 +256,8 @@ func (a *App) broadcastNow() {
 func (a *App) discoveryLoop(d *Discovery) {
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
+	var scanStart time.Time // desde cuándo está abierta la pantalla Enviar
+	autoDone := false       // la búsqueda a fondo automática ya se hizo en esta visita
 	for {
 		select {
 		case <-tick.C:
@@ -207,8 +266,11 @@ func (a *App) discoveryLoop(d *Discovery) {
 		a.mu.Lock()
 		receiving, scanning := a.receiving, a.scanning
 		manual := make([]string, 0, len(a.manual))
-		for m := range a.manual {
-			manual = append(manual, m)
+		for m, pin := range a.manual {
+			if !pin.busy {
+				pin.busy = true
+				manual = append(manual, m)
+			}
 		}
 		a.mu.Unlock()
 		if d != nil && d.ok {
@@ -223,6 +285,20 @@ func (a *App) discoveryLoop(d *Discovery) {
 			for _, m := range manual {
 				go a.pollManual(m)
 			}
+			if scanStart.IsZero() {
+				scanStart, autoDone = time.Now(), false
+			}
+			// Si en unos segundos no apareció nadie, el router quizá no deja pasar
+			// los anuncios: se revisa la red directamente (una sola vez por visita).
+			a.mu.Lock()
+			none := len(a.devices) == 0
+			a.mu.Unlock()
+			if none && !autoDone && time.Since(scanStart) > 6*time.Second {
+				autoDone = true
+				go a.deepScan(context.Background())
+			}
+		} else {
+			scanStart = time.Time{}
 		}
 		a.pruneDevices()
 	}
@@ -258,57 +334,6 @@ func parseHostPort(s string) (host string, port int) {
 	return s, 0
 }
 
-type probeResult struct {
-	info peerInfo
-	port int
-	fp   string
-}
-
-func (a *App) probe(host string, port int) (*probeResult, error) {
-	ports := []int{port}
-	if port == 0 {
-		ports = ports[:0]
-		for i := 0; i < 10; i++ {
-			ports = append(ports, defaultPeerPort+i)
-		}
-	}
-	type res struct {
-		r   *probeResult
-		err error
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
-	defer cancel()
-	ch := make(chan res, len(ports))
-	for _, p := range ports {
-		go func(p int) {
-			var fp string
-			tr := newPeerClient(func(got string) error { fp = got; return nil })
-			req, _ := http.NewRequestWithContext(ctx, "GET", "https://"+net.JoinHostPort(host, strconv.Itoa(p))+"/v1/info", nil)
-			resp, err := tr.Do(req)
-			if err != nil {
-				ch <- res{nil, err}
-				return
-			}
-			defer resp.Body.Close()
-			var info peerInfo
-			if err := json.NewDecoder(http.MaxBytesReader(nil, resp.Body, 1<<16)).Decode(&info); err != nil || info.ID == "" {
-				ch <- res{nil, fmt.Errorf("no es Pásalo")}
-				return
-			}
-			ch <- res{&probeResult{info: info, port: p, fp: fp}, nil}
-		}(p)
-	}
-	var last error
-	for range ports {
-		r := <-ch
-		if r.err == nil {
-			return r.r, nil
-		}
-		last = r.err
-	}
-	return nil, last
-}
-
 // addManual intenta conectar con una IP escrita por la persona.
 func (a *App) addManual(addr string) error {
 	host, port := parseHostPort(addr)
@@ -320,6 +345,14 @@ func (a *App) addManual(addr string) error {
 	}
 	pr, err := a.probe(host, port)
 	if err != nil {
+		switch netErrKind(err) {
+		case "refused":
+			return fmt.Errorf("el equipo %s está encendido pero Pásalo no está abierto allá", host)
+		case "timeout":
+			return fmt.Errorf("%s no responde. Si Pásalo está abierto allá, el Firewall de Windows de ese equipo lo está bloqueando: en ese equipo abre Pásalo → Ajustes → «Arreglar conexión». También revisa que estén en la misma red", host)
+		case "unreachable":
+			return fmt.Errorf("no hay camino hasta %s: no están en la misma red", host)
+		}
 		return fmt.Errorf("no encontré Pásalo en %s. Revisa que esté abierto allá y que ambos estén en la misma red", host)
 	}
 	if pr.info.ID == a.cfg.DeviceID {
@@ -329,19 +362,41 @@ func (a *App) addManual(addr string) error {
 		return fmt.Errorf("%s está abierto pero no en modo Recibir. Pulsa Recibir allá", cleanName(pr.info.Name))
 	}
 	a.mu.Lock()
-	a.manual[net.JoinHostPort(host, strconv.Itoa(pr.port))] = true
+	key := net.JoinHostPort(host, strconv.Itoa(pr.port))
+	if a.manual[key] == nil {
+		a.manual[key] = &pinned{}
+	}
+	a.manual[key].scan = false // lo escribió la persona: se conserva
 	a.mu.Unlock()
-	a.seenDevice(&Device{ID: pr.info.ID, Name: cleanName(pr.info.Name), OS: pr.info.OS, Addr: host, Port: pr.port, FP: pr.fp, Manual: true})
+	a.seenDevice(&Device{ID: pr.info.ID, Name: cleanName(pr.info.Name), OS: cleanOS(pr.info.OS), Addr: host, Addrs: []string{host}, Port: pr.port, FP: pr.fp, Manual: true, Via: "ip", Reach: "ok"})
 	return nil
 }
 
 func (a *App) pollManual(hostport string) {
 	host, port := parseHostPort(hostport)
 	pr, err := a.probe(host, port)
+	a.mu.Lock()
+	pin := a.manual[hostport]
+	via := "ip"
+	if pin != nil && pin.scan {
+		via = "scan"
+	}
+	if pin != nil {
+		pin.busy = false
+		if err != nil || !pr.info.Receiving {
+			pin.fails++
+			if pin.scan && pin.fails >= 5 { // la búsqueda a fondo la halló; ya no responde
+				delete(a.manual, hostport)
+			}
+		} else {
+			pin.fails = 0
+		}
+	}
+	a.mu.Unlock()
 	if err != nil || !pr.info.Receiving {
 		return
 	}
-	a.seenDevice(&Device{ID: pr.info.ID, Name: cleanName(pr.info.Name), OS: pr.info.OS, Addr: host, Port: pr.port, FP: pr.fp, Manual: true})
+	a.seenDevice(&Device{ID: pr.info.ID, Name: cleanName(pr.info.Name), OS: cleanOS(pr.info.OS), Addr: host, Addrs: []string{host}, Port: pr.port, FP: pr.fp, Manual: via == "ip", Via: via, Reach: "ok"})
 }
 
 func envOr(key, def string) string {

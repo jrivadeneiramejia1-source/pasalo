@@ -40,7 +40,7 @@ type App struct {
 	receiving bool
 	scanning  bool
 	devices   map[string]*Device
-	manual    map[string]bool // direcciones escritas a mano (se siguen consultando)
+	manual    map[string]*pinned // direcciones fijas (escritas a mano o halladas a fondo): se siguen consultando
 	incoming  []*Incoming
 	transfers []*Transfer
 	sessions  map[string]*recvSession
@@ -61,6 +61,16 @@ type App struct {
 	cacheAt   time.Time
 	cacheDest []FolderOption
 	cacheIPs  []string
+	ipsAt     time.Time
+
+	freeFn    func(dir string) (int64, error) // para pruebas: espacio libre inventado
+	scanHosts func() []string                 // para pruebas: direcciones a revisar en la búsqueda a fondo
+	scanPorts []int                           // para pruebas: puertos a revisar en la búsqueda a fondo
+
+	verifying map[string]bool // equipos que se están comprobando ahora
+	deepBusy  bool            // hay una búsqueda a fondo en curso
+	fw        FirewallView
+	phone     phoneShare
 }
 
 func (a *App) window() Window {
@@ -92,15 +102,33 @@ type FileItem struct {
 	Ready bool   `json:"ready"`
 }
 
+// Device es otro equipo visto en la red. Addr es la dirección que se usa para
+// conectar (la verificada, si ya se pudo comprobar); Addrs son todas las que
+// el equipo dijo tener. Reach dice si de verdad se puede entrar a él:
+// "checking" (comprobando), "ok" o "blocked" (se ve por UDP pero no responde por TCP).
 type Device struct {
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
 	OS       string    `json:"os"`
 	Addr     string    `json:"addr"`
+	Addrs    []string  `json:"addrs"`
 	Port     int       `json:"port"`
 	FP       string    `json:"-"`
 	Manual   bool      `json:"manual"`
+	Via      string    `json:"via"`
+	Reach    string    `json:"reach"`
+	ReachWhy string    `json:"reachWhy,omitempty"`
 	LastSeen time.Time `json:"-"`
+	checked  time.Time
+}
+
+// pinned es una dirección que se sigue consultando mientras se busca. Las que
+// puso la persona a mano se conservan; las que halló la búsqueda a fondo se
+// sueltan si dejan de responder.
+type pinned struct {
+	scan  bool
+	fails int
+	busy  bool // ya hay una consulta en curso (evita que se acumulen)
 }
 
 type Incoming struct {
@@ -125,6 +153,8 @@ type Transfer struct {
 	Current    string
 	Dest       string
 	Reveal     string // ruta para "Abrir carpeta"
+	Note       string // aviso pasajero (por ejemplo "reconectando")
+	Skipped    int    // archivos que no se pudieron leer y se dejaron fuera
 	Started    time.Time
 	Ended      time.Time
 	done       atomic.Int64
@@ -155,6 +185,8 @@ type TransferView struct {
 	Ended     int64   `json:"ended"`
 	Dest      string  `json:"dest,omitempty"`
 	CanReveal bool    `json:"canReveal"`
+	Note      string  `json:"note,omitempty"`
+	Skipped   int     `json:"skipped,omitempty"`
 }
 
 type State struct {
@@ -174,6 +206,9 @@ type State struct {
 	OpenMode    string          `json:"openMode"`
 	DiscoveryOK bool            `json:"discoveryOk"`
 	DataDir     string          `json:"dataDir"`
+	Firewall    FirewallView    `json:"firewall"`
+	Phone       PhoneView       `json:"phone"`
+	DeepScan    bool            `json:"deepScan"`
 }
 
 type DeviceView struct {
@@ -185,14 +220,16 @@ type DeviceView struct {
 
 func newApp(dataDir string) *App {
 	a := &App{
-		dataDir:  dataDir,
-		cfg:      loadConfig(dataDir),
-		devices:  map[string]*Device{},
-		manual:   map[string]bool{},
-		sessions: map[string]*recvSession{},
-		subs:     map[chan struct{}]struct{}{},
-		nudge:    make(chan struct{}, 1),
-		win:      noWindow{},
+		dataDir:   dataDir,
+		cfg:       loadConfig(dataDir),
+		devices:   map[string]*Device{},
+		verifying: map[string]bool{},
+		manual:    map[string]*pinned{},
+		sessions:  map[string]*recvSession{},
+		subs:      map[chan struct{}]struct{}{},
+		nudge:     make(chan struct{}, 1),
+		win:       noWindow{},
+		phone:     phoneShare{token: randomID(8)},
 	}
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		log.Printf("no pude crear %s: %v", dataDir, err)
@@ -235,15 +272,19 @@ func (a *App) subscriberCount() int {
 // ---------------------------------------------------------------- instantánea
 
 // ipRank ordena las direcciones: primero las de redes domésticas/de oficina,
-// al final las de adaptadores virtuales (WSL, Hyper-V, Docker...).
+// al final las de adaptadores virtuales (WSL, Hyper-V, Docker...) y las
+// automáticas (169.254, las que Windows se pone solo cuando no hay router).
 func ipRank(ip net.IP, ifaceName string) int {
 	low := strings.ToLower(ifaceName)
-	for _, v := range []string{"vethernet", "vmware", "virtualbox", "hyper-v", "docker", "wsl", "vpn", "tap", "tun"} {
+	for _, v := range []string{"vethernet", "vmware", "virtualbox", "hyper-v", "docker", "wsl", "vpn", "tap", "tun",
+		"bluetooth", "tailscale", "zerotier", "hamachi", "loopback", "virtual"} {
 		if strings.Contains(low, v) {
 			return 4
 		}
 	}
 	switch {
+	case ip[0] == 169 && ip[1] == 254:
+		return 5
 	case ip[0] == 192 && ip[1] == 168:
 		return 0
 	case ip[0] == 10:
@@ -254,6 +295,9 @@ func ipRank(ip net.IP, ifaceName string) int {
 	return 3
 }
 
+// localIPs lista las direcciones IPv4 de este equipo, las mejores primero. Las
+// automáticas (169.254.x.x) solo salen si no hay otra: es lo que pasa con un
+// cable directo entre dos computadores, y entonces sí hacen falta.
 func localIPs() []string {
 	type cand struct {
 		ip   string
@@ -275,15 +319,19 @@ func localIPs() []string {
 				continue
 			}
 			ip := ipn.IP.To4()
-			if ip == nil || ip.IsLinkLocalUnicast() {
+			if ip == nil {
 				continue
 			}
 			found = append(found, cand{ip.String(), ipRank(ip, ifc.Name)})
 		}
 	}
 	sort.SliceStable(found, func(i, j int) bool { return found[i].rank < found[j].rank })
+	hasReal := len(found) > 0 && found[0].rank < 5
 	out := make([]string, 0, len(found))
 	for _, c := range found {
+		if c.rank == 5 && hasReal {
+			continue
+		}
 		out = append(out, c.ip)
 	}
 	return out
@@ -295,9 +343,23 @@ func (a *App) slowInfo() ([]FolderOption, []string) {
 	a.cacheMu.Lock()
 	defer a.cacheMu.Unlock()
 	if a.cacheDest == nil || time.Since(a.cacheAt) > 4*time.Second {
-		a.cacheDest, a.cacheIPs, a.cacheAt = destOptions(), localIPs(), time.Now()
+		a.cacheDest, a.cacheAt = destOptions(), time.Now()
 	}
-	return a.cacheDest, a.cacheIPs
+	return a.cacheDest, a.ipsLocked()
+}
+
+// ips devuelve las direcciones de este equipo (con caché de unos segundos).
+func (a *App) ips() []string {
+	a.cacheMu.Lock()
+	defer a.cacheMu.Unlock()
+	return a.ipsLocked()
+}
+
+func (a *App) ipsLocked() []string {
+	if a.cacheIPs == nil || time.Since(a.ipsAt) > 4*time.Second {
+		a.cacheIPs, a.ipsAt = localIPs(), time.Now()
+	}
+	return a.cacheIPs
 }
 
 func (a *App) snapshot() State {
@@ -316,6 +378,8 @@ func (a *App) snapshot() State {
 		OpenMode:    a.openMode,
 		DiscoveryOK: a.disc != nil && a.disc.ok,
 		DataDir:     a.dataDir,
+		Firewall:    a.fw,
+		DeepScan:    a.deepBusy,
 		Device: DeviceView{
 			ID:   a.cfg.DeviceID,
 			Name: a.cfg.DeviceName,
@@ -329,6 +393,7 @@ func (a *App) snapshot() State {
 		Integration: a.integration.view(),
 	}
 	st.DestOptions = opts
+	st.Phone = a.phoneViewLocked(ips)
 	for _, it := range a.selection {
 		cp := *it
 		st.Selection = append(st.Selection, &cp)
@@ -381,6 +446,7 @@ func (t *Transfer) view(now time.Time) TransferView {
 		Current: t.Current, Speed: t.speed, ETA: eta,
 		Started: t.Started.UnixMilli(), Dest: t.Dest,
 		CanReveal: t.Reveal != "",
+		Note:      t.Note, Skipped: t.Skipped,
 	}
 	if !t.Ended.IsZero() {
 		v.Ended = t.Ended.UnixMilli()

@@ -7,7 +7,7 @@ NAMES = """send download upload folder folder-open folder-plus file file-image f
 file-audio file-text file-archive file-spreadsheet file-code settings x check circle-check wifi
 laptop monitor trash-2 plus arrow-left triangle-alert info loader-circle radar refresh-cw copy
 external-link shield-check lock files power arrow-up-right arrow-down-to-line arrow-right
-chevron-right circle-x ban pencil link wifi-off monitor-down""".split()
+chevron-right circle-x ban pencil link wifi-off monitor-down smartphone qr-code shield-alert search""".split()
 
 src = pathlib.Path(sys.argv[1])
 out = ['<svg xmlns="http://www.w3.org/2000/svg" style="display:none">',

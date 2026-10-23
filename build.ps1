@@ -3,9 +3,9 @@
 # Necesita Go instalado (https://go.dev/dl/).
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
-$version = if ($env:VERSION) { $env:VERSION } else { '1.1.0' }
+$version = if ($env:VERSION) { $env:VERSION } else { '1.2.0' }
 New-Item -ItemType Directory -Force dist | Out-Null
-# Receptor del boton Compartir (C#). Si no hay dotnet se usa el ya compilado en sharepkg\.
+# Receptor del boton Compartir (C#). Sin dotnet ni sharepkg\PasaloShare.exe, el programa no ofrece ese boton.
 if (Get-Command dotnet -ErrorAction SilentlyContinue) {
   Push-Location share
   dotnet build -c Release -nologo -v q; if ($LASTEXITCODE) { throw 'dotnet build fallo' }

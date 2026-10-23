@@ -127,7 +127,7 @@ function reconcile(container, items, keyFn, make, update) {
 /* ------------------------------------------------------------ navegación */
 function go(v) {
   if (v === view) return;
-  if (view === "send") act("scan", { on: false });
+  if (view === "send") { act("scan", { on: false }); if (st && st.phone.share) act("phone/share", { on: false }); const d = $("#phoneSend"); if (d) d.open = false; }
   if (view === "receive") act("receive", { on: false });
   view = v;
   if (v === "send") act("scan", { on: true });
@@ -204,10 +204,11 @@ function updateTransferRow(li, t) {
   setText($(".name", li), (titles[send ? "send" : "recv"][t.status]) || peer);
 
   let meta;
-  if (t.status === "active" && t.current) meta = t.current;
+  if (t.status === "active" && t.note) meta = t.note;
+  else if (t.status === "active" && t.current) meta = t.current;
   else if (t.status === "waiting") meta = "Esperando que acepten en el otro equipo";
   else if ((t.status === "error" || t.status === "canceled" || t.status === "rejected") && t.err) meta = t.err;
-  else meta = [t.files ? plural(t.files, "archivo", "archivos") : "", t.total ? fmtBytes(t.total) : "", ago(t.ended || t.started)].filter(Boolean).join(" · ");
+  else meta = [t.files ? plural(t.files, "archivo", "archivos") : "", t.total ? fmtBytes(t.total) : "", t.skipped ? plural(t.skipped, "omitido", "omitidos") : "", ago(t.ended || t.started)].filter(Boolean).join(" · ");
   setText($(".meta", li), meta);
 
   const pill = $(".pill", li);
@@ -276,20 +277,30 @@ function updateFileRow(li, it) {
 function makeDevice(d) {
   const b = document.createElement("button");
   b.className = "device";
-  b.innerHTML = `<span class="fi">${ic("laptop")}</span><div class="grow" style="flex:1;min-width:0"><div class="name" style="font-weight:700"></div><div class="meta mono faint"></div></div>
-    <span class="go">Enviar ${ic("arrow-right")}</span>`;
+  b.innerHTML = `<span class="fi">${ic("laptop")}</span><div class="grow" style="flex:1;min-width:0"><div class="name" style="font-weight:700"></div><div class="meta mono faint"></div><div class="why"></div></div>
+    <span class="go"></span>`;
   b.addEventListener("click", () => sendTo(b.dataset.id));
   return b;
 }
 function updateDevice(b, d) {
   b.dataset.id = d.id;
+  const tag = d.via === "ip" ? "por IP" : d.via === "scan" ? "búsqueda a fondo" : "";
   const nameEl = $(".name", b);
-  const label = d.name;
-  if (nameEl.firstChild?.nodeValue !== label || !!$(".tag-manual", nameEl) !== d.manual) {
-    nameEl.textContent = label;
-    if (d.manual) { const t = document.createElement("span"); t.className = "tag-manual"; t.textContent = "por IP"; nameEl.append(t); }
+  const sig = d.name + "|" + tag;
+  if (nameEl.dataset.sig !== sig) {
+    nameEl.dataset.sig = sig;
+    nameEl.textContent = d.name;
+    if (tag) { const t = document.createElement("span"); t.className = "tag-manual"; t.textContent = tag; nameEl.append(t); }
   }
   setText($(".meta", b), d.addr);
+  const blocked = d.reach === "blocked";
+  b.classList.toggle("is-blocked", blocked);
+  const why = $(".why", b);
+  setHidden(why, !blocked);
+  setText(why, blocked ? d.reachWhy || "No se puede entrar a este equipo." : "");
+  const go = $(".go", b);
+  const label = blocked ? "Probar" : "Enviar";
+  if (go.dataset.l !== label) { go.dataset.l = label; go.innerHTML = label + " " + ic("arrow-right"); }
 }
 async function sendTo(deviceId) {
   if (!st.selection.length) {
@@ -322,6 +333,11 @@ function renderSend() {
 
   reconcile($("#deviceList"), st.devices, (d) => d.id, makeDevice, updateDevice);
   setHidden($("#noDevices"), st.devices.length > 0);
+  const deep = $("#deepGo");
+  deep.disabled = st.deepScan;
+  setText($("#deepLabel"), st.deepScan ? "Buscando a fondo…" : "Buscar a fondo");
+  setHidden($("#deepHint"), st.devices.length > 0);
+  renderPhoneBox($("#phoneSendBox"), "send");
   const line = $("#scanLine");
   if (!st.discoveryOk) {
     line.innerHTML = "Búsqueda automática no disponible";
@@ -340,8 +356,8 @@ function renderSendPanel(t) {
   const T = {
     preparing: ["Preparando…", "Revisando los archivos."],
     waiting: [`Esperando a ${peer}…`, "En el otro equipo debe pulsar Aceptar."],
-    active: [`Enviando a ${peer}`, `Archivo ${Math.min(t.filesDone + 1, t.files)} de ${t.files}`],
-    done: [`¡Listo! Enviado a ${peer}`, `${plural(t.files, "archivo", "archivos")} · ${fmtBytes(t.total)}`],
+    active: [`Enviando a ${peer}`, t.note || `${plural(t.filesDone, "archivo enviado", "archivos enviados")} de ${t.files}`],
+    done: [`¡Listo! Enviado a ${peer}`, `${plural(t.files, "archivo", "archivos")} · ${fmtBytes(t.total)}` + (t.skipped ? ` · ${plural(t.skipped, "no se pudo leer y se dejó fuera", "no se pudieron leer y se dejaron fuera")}` : "")],
     error: ["No se pudo enviar", t.err],
     rejected: [`${peer} rechazó el envío`, "Puedes intentarlo de nuevo cuando quieras."],
     canceled: ["Envío cancelado", t.err || ""],
@@ -358,6 +374,18 @@ function renderSendPanel(t) {
 
 /* ---- recibir ---- */
 function renderReceive() {
+  const fw = st.firewall;
+  const bad = fw.supported && (fw.status === "missing" || fw.status === "blocked");
+  setHidden($("#fwBanner"), !bad);
+  if (bad) {
+    setText($("#fwTitle"), fw.status === "blocked" ? "Windows está bloqueando a Pásalo" : "Falta darle permiso a Pásalo en Windows");
+    setText($("#fwText"), fw.status === "blocked"
+      ? "Hay una regla del Firewall que lo bloquea (pasa cuando se pulsa «Cancelar» en el aviso de Windows). Mientras siga así, los otros equipos no pueden enviarte nada."
+      : "Para que otros equipos te envíen archivos, Windows tiene que dar permiso a Pásalo. Se hace una sola vez.");
+    $("#fwFix").disabled = fw.busy;
+    setText($("#fwFix"), fw.busy ? "Esperando permiso…" : "Arreglar conexión");
+  }
+  renderPhoneBox($("#phoneRecvBox"), "recv");
   const on = st.receiving;
   setText($("#rxName"), st.device.name);
   $("#rxRadar").classList.toggle("paused", !on);
@@ -411,6 +439,59 @@ function renderReceive() {
   } else if (rx.length && none) none.remove();
 }
 
+/* ---- teléfono (código QR) ---- */
+let phoneIdx = 0;
+function renderPhoneBox(box, kind) {
+  const ph = st.phone;
+  const open = box.parentElement.open;
+  if (!open) return; // no se dibuja (ni se pide la imagen) mientras está cerrado
+  const urls = ph.urls;
+  if (phoneIdx >= urls.length) phoneIdx = 0;
+  const sig = JSON.stringify([kind, urls, phoneIdx, kind === "send" ? st.selection.length : st.receiving]);
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  if (!urls.length) { box.innerHTML = '<p class="hint">Este equipo no está conectado a ninguna red.</p>'; return; }
+  const u = urls[phoneIdx];
+  const lead = kind === "send"
+    ? (st.selection.length ? "El teléfono podrá bajar lo que elegiste en el paso 1." : "Primero elige en el paso 1 qué quieres enviar.")
+    : (st.receiving ? "Desde el teléfono podrás enviar fotos, videos y archivos a este computador." : "Pulsa «Volver a recibir» para que el teléfono pueda enviar.");
+  const short = u.replace("https://", "").replace(/\/m\/.*$/, "");
+  box.innerHTML = `
+    <div class="phone-grid">
+      <img class="qr" alt="Código QR para el teléfono" width="180" height="180" src="/api/qr?u=${encodeURIComponent(u)}&t=${encodeURIComponent(TOKEN)}">
+      <div class="phone-steps">
+        <p class="lead">${esc(lead)}</p>
+        <ol class="steps">
+          <li>Conecta el teléfono a la <b>misma red Wi-Fi</b> que este computador.</li>
+          <li>Abre la cámara y apunta al código.</li>
+          <li>Si el navegador dice <i>«La conexión no es privada»</i>, toca <b>Avanzado → Continuar</b>. Es normal: Pásalo usa un certificado propio y nada sale a internet.</li>
+        </ol>
+        ${urls.length > 1 ? `<p class="hint">Si no abre, prueba con otra dirección:</p><div class="ips">${urls.map((x, i) => `<button class="chip" data-i="${i}" aria-pressed="${i === phoneIdx}">${esc(x.replace("https://", "").replace(/\/m\/.*$/, ""))}</button>`).join("")}</div>` : `<p class="hint">Dirección: <span class="mono">${esc(short)}</span></p>`}
+      </div>
+    </div>`;
+}
+function bindPhone() {
+  $$(".phone-box").forEach((box) => box.addEventListener("click", (e) => {
+    const c = e.target.closest(".chip[data-i]");
+    if (c) { phoneIdx = +c.dataset.i; render(); }
+  }));
+  $("#phoneSend").addEventListener("toggle", (e) => {
+    act("phone/share", { on: e.currentTarget.open });
+    $("#phoneSendBox").dataset.sig = "";
+    render();
+  });
+  $("#phoneRecv").addEventListener("toggle", () => { $("#phoneRecvBox").dataset.sig = ""; render(); });
+}
+
+/* ---- Firewall ---- */
+async function fixFirewall(btn) {
+  btn.disabled = true;
+  toast("Windows va a pedir permiso. Elige «Sí».", "info", 6000);
+  const r = await act("firewall/fix");
+  btn.disabled = false;
+  if (r) toast("Listo: Windows ya deja entrar a Pásalo.", "ok", 6000);
+}
+
 /* ---- solicitud entrante ---- */
 function renderIncoming() {
   const inc = st.incoming[0];
@@ -449,6 +530,23 @@ function renderSettings() {
     $("#shareRemove").disabled = !!sh.busy;
     setText($("#shareInstall"), sh.busy ? "Un momento…" : "Activar en Compartir");
     if (sh.registered) setHidden($("#shareDev"), true);
+    const fw = st.firewall;
+    setHidden($("#setNet"), !fw.supported);
+    if (fw.supported) {
+      const okFw = fw.status === "ok";
+      setHidden($("#fwOkLine"), !okFw);
+      setHidden($("#fwBadLine"), okFw);
+      if (!okFw) {
+        const T = {
+          blocked: ["Windows está bloqueando a Pásalo. ", "Hay una regla que lo bloquea. Pulsa «Arreglar conexión» para quitarla y dar permiso."],
+          missing: ["Falta el permiso del Firewall. ", "Pulsa «Arreglar conexión» (se hace una sola vez)."],
+        }[fw.status] || ["No pude revisar el Firewall. ", "Si otros equipos no logran enviarte archivos, pulsa «Arreglar conexión»."];
+        setText($("#fwBadTitle"), T[0]);
+        setText($("#fwBadText"), T[1]);
+      }
+      $("#setFwFix").disabled = fw.busy;
+      setText($("#setFwFix").lastChild, fw.busy ? "Esperando permiso…" : okFw ? "Volver a aplicar el permiso" : "Arreglar conexión");
+    }
     const dev = st.device;
     $("#setAbout").innerHTML =
       `Pásalo ${esc(st.version)}<br>` +
@@ -564,6 +662,12 @@ function bind() {
   $("#shareDevOpen").onclick = () => act("integration", { action: "devsettings" });
   $("#shareRemove").onclick = async () => { if (await act("integration", { action: "share-uninstall" })) toast("Se quitó de Compartir.", "ok"); };
   $("#setUninstall").onclick = async () => { if (await act("integration", { action: "uninstall" })) toast("Se quitó la integración con Windows.", "ok"); };
+
+  // conexión
+  $("#deepGo").onclick = () => act("scan/deep");
+  $("#fwFix").onclick = (e) => fixFirewall(e.currentTarget);
+  $("#setFwFix").onclick = (e) => fixFirewall(e.currentTarget);
+  bindPhone();
 
   // teclado
   document.addEventListener("keydown", (e) => {

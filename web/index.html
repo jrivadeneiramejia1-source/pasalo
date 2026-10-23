@@ -26,7 +26,7 @@
     <section class="view" id="view-home" hidden>
       <div class="hero">
         <h1>Pasa archivos entre computadores</h1>
-        <p>Por la misma red Wi-Fi o por cable. Sin Bluetooth, sin cuentas y sin internet. Lo que envías va directo al otro equipo.</p>
+        <p>Por la misma red Wi-Fi o por cable. Sin cuentas y sin internet. Lo que envías va directo al otro equipo, sin importar cuánto pese.</p>
       </div>
       <div class="actions">
         <button class="action action-send" id="goSend">
@@ -95,6 +95,10 @@
               <p>En el otro computador abre <b>Pásalo</b> y pulsa <b>Recibir</b>. Los dos deben estar en la misma red.</p>
             </div>
             <div class="devices" id="deviceList"></div>
+            <div class="find-more" id="findMore">
+              <button class="btn btn-ghost btn-sm" id="deepGo"><svg class="ic"><use href="icons.svg#i-search"/></svg><span id="deepLabel">Buscar a fondo</span></button>
+              <span class="hint" id="deepHint">Si el otro equipo no aparece, revisa toda la red.</span>
+            </div>
             <details class="manual" id="manual">
               <summary><svg class="ic"><use href="icons.svg#i-link"/></svg>¿No aparece? Conéctalo con su dirección</summary>
               <div class="line">
@@ -102,6 +106,19 @@
                 <button class="btn btn-ghost" id="manualGo">Conectar</button>
               </div>
               <p class="hint">La dirección aparece en la pantalla <b>Recibir</b> del otro equipo.</p>
+            </details>
+            <details class="manual" id="noSameNet">
+              <summary><svg class="ic"><use href="icons.svg#i-wifi-off"/></svg>¿No están en la misma Wi-Fi?</summary>
+              <ol class="steps">
+                <li><b>Con cable:</b> conecta un cable de red directo entre los dos computadores. Espera un minuto a que Windows los reconozca y Pásalo los encuentra solo (es lo más rápido).</li>
+                <li><b>Con una zona Wi-Fi:</b> en un computador abre <b>Configuración → Red e Internet → Zona con cobertura inalámbrica móvil</b> y actívala. En el otro, conéctate a esa red Wi-Fi.</li>
+                <li><b>Con un teléfono:</b> activa «Compartir internet» (zona Wi-Fi) en el teléfono y conecta los dos computadores a esa red.</li>
+              </ol>
+              <p class="hint">Después de conectarlos, vuelve aquí: aparecerán en la lista.</p>
+            </details>
+            <details class="manual" id="phoneSend">
+              <summary><svg class="ic"><use href="icons.svg#i-smartphone"/></svg>Enviar a un teléfono</summary>
+              <div class="phone-box" id="phoneSendBox"></div>
             </details>
           </div>
 
@@ -134,6 +151,14 @@
       <div class="page-head">
         <button class="back" data-back aria-label="Volver"><svg class="ic lg"><use href="icons.svg#i-arrow-left"/></svg></button>
         <div><h1>Recibir</h1><p>Elige dónde se guardan los archivos y espera.</p></div>
+      </div>
+      <div class="fw-banner" id="fwBanner" hidden>
+        <span class="badge-ic"><svg class="ic"><use href="icons.svg#i-shield-alert"/></svg></span>
+        <div class="txt">
+          <b id="fwTitle">Windows podría estar bloqueando la entrada</b>
+          <span id="fwText">Para que otros equipos te envíen archivos, Windows tiene que dar permiso a Pásalo (una sola vez).</span>
+        </div>
+        <button class="btn btn-primary btn-sm" id="fwFix">Arreglar conexión</button>
       </div>
       <div class="card rx-active is-recv" id="rxActive" hidden>
         <span class="fi down"><svg class="ic"><use href="icons.svg#i-arrow-down-to-line"/></svg></span>
@@ -169,6 +194,11 @@
           </div>
         </div>
       </div>
+
+      <details class="card phone-card" id="phoneRecv">
+        <summary><span class="fi"><svg class="ic"><use href="icons.svg#i-smartphone"/></svg></span><div class="grow"><b>Recibir desde un teléfono</b><span>Sin instalar nada: el teléfono escanea un código.</span></div><svg class="ic chev"><use href="icons.svg#i-chevron-right"/></svg></summary>
+        <div class="phone-box" id="phoneRecvBox"></div>
+      </details>
 
       <div class="section-h"><h3>Recibidos</h3></div>
       <ul class="list card is-recv" id="rxList"></ul>
@@ -248,6 +278,14 @@
         </div>
         <pre class="err-box" id="shareMsg" hidden></pre>
       </div>
+    </div>
+
+    <div class="set-sec" id="setNet">
+      <h3>Conexión</h3>
+      <div id="fwOkLine" class="ok-line" hidden><svg class="ic"><use href="icons.svg#i-circle-check"/></svg>El Firewall de Windows deja entrar a Pásalo</div>
+      <div id="fwBadLine" class="warn-box" hidden style="margin-top:0"><b id="fwBadTitle"></b><span id="fwBadText"></span></div>
+      <div class="line" style="margin-top:12px" id="fwLine"><button class="btn btn-primary" id="setFwFix"><svg class="ic"><use href="icons.svg#i-shield-check"/></svg>Arreglar conexión</button></div>
+      <p class="hint" id="fwHint">Si otro equipo te ve pero no logra enviarte nada, casi siempre es el Firewall de Windows. Este botón le da permiso a Pásalo (pide confirmar con una ventana azul de Windows).</p>
     </div>
 
     <div class="set-sec">

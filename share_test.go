@@ -43,6 +43,12 @@ func TestSharePackageIsComplete(t *testing.T) {
 	}
 	for _, r := range refs {
 		rel := r[1] + r[2]
+		// El receptor (.exe) no se guarda en git: lo compila GitHub (o `build` con .NET).
+		// Sin él, en un equipo de desarrollo solo se avisa; en GitHub (CI=true) es un error.
+		if rel == "PasaloShare.exe" && !shareExeEmbedded() && os.Getenv("CI") == "" {
+			t.Logf("aviso: falta PasaloShare.exe (se compila con .NET); se omite en este equipo")
+			continue
+		}
 		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(strings.ReplaceAll(rel, `\`, "/")))); err != nil {
 			t.Errorf("el manifiesto nombra %q pero no existe: %v", rel, err)
 		}

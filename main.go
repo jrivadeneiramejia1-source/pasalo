@@ -17,7 +17,7 @@ import (
 )
 
 // version se reemplaza al compilar (-ldflags "-X main.version=...").
-var version = "1.1.0"
+var version = "1.2.0"
 
 const defaultUIPort = 47611
 
@@ -32,6 +32,7 @@ func main() {
 		discExtra = flag.String("disc-targets", "", "destinos UDP extra, separados por coma (host:puerto)")
 		doInst    = flag.Bool("install", false, "instalar (menú clic derecho, Enviar a, Inicio) y salir")
 		doUninst  = flag.Bool("uninstall", false, "quitar la integración con Windows y salir")
+		fixFW     = flag.Bool("fix-firewall", false, "permitir Pásalo en el Firewall de Windows (pide administrador) y salir")
 		headless  = flag.Bool("no-window", false, "no abrir ventana (pruebas)")
 		showVer   = flag.Bool("version", false, "mostrar la versión")
 	)
@@ -39,6 +40,10 @@ func main() {
 	if *showVer {
 		fmt.Println(version)
 		return
+	}
+
+	if *fixFW {
+		os.Exit(runFirewallFixAsAdmin())
 	}
 
 	dataDir := dataDirectory(*dataFlag)
@@ -92,6 +97,7 @@ func main() {
 	app.discPort = *discPort
 	app.startDiscovery(*discPort, *discExtra)
 	app.refreshIntegration()
+	go app.refreshFirewall()
 	if len(paths) > 0 {
 		app.addPaths(paths)
 		app.openSeq, app.openMode = 1, "send"

@@ -13,6 +13,14 @@ import (
 //go:embed sharepkg
 var sharePkg embed.FS
 
+// shareExeEmbedded dice si el receptor (PasaloShare.exe) quedó dentro del programa.
+// Si se compiló sin .NET y sin el .exe ya hecho, el botón «Compartir» no se ofrece
+// (en vez de ofrecerlo y fallar al activarlo).
+func shareExeEmbedded() bool {
+	st, err := fs.Stat(sharePkg, "sharepkg/PasaloShare.exe")
+	return err == nil && !st.IsDir() && st.Size() > 0
+}
+
 func extractSharePkg(dir string) error {
 	return fs.WalkDir(sharePkg, "sharepkg", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
