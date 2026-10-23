@@ -41,7 +41,8 @@ dependencies:
   path_provider: ^2.1.6
   path: ^1.9.1
   file_picker: ^13.1.0
-  permission_handler: ^13.0.2
+  # La 13 pide Android SDK 37; con Flutter 3.47 se compila hasta el 36.
+  permission_handler: ">=12.0.1 <13.0.0"
   device_info_plus: ^13.3.0
   wakelock_plus: ^1.8.2
   lucide_icons_flutter: ^4.0.1

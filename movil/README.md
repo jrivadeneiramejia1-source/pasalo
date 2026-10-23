@@ -50,6 +50,8 @@ búsqueda por UDP, un envío de 200 MB, las cuatro formas de cancelar y la huell
 
 ## Instalar en Android (APK)
 
+Para armarlo en un computador con Flutter y el SDK de Android: `cd movil && flutter build apk --release` (sale en `build/app/outputs/flutter-apk/app-release.apk`).
+
 El archivo `.apk` sale del flujo **Pásalo móvil** de GitHub Actions (pestaña *Actions → último flujo → Artifacts → Pasalo-android*).
 
 1. Pasar el `.apk` al teléfono.
