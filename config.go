@@ -15,6 +15,9 @@ type Config struct {
 	DeviceName string `json:"deviceName"`
 	DestDir    string `json:"destDir"`
 	AskConfirm bool   `json:"askConfirm"`
+	// PhoneToken es la clave del código QR del teléfono. Es fija (se guarda) para que un icono o
+	// marcador en el teléfono siga sirviendo; se puede cambiar desde la app.
+	PhoneToken string `json:"phoneToken"`
 }
 
 func randomID(n int) string {
@@ -38,6 +41,9 @@ func loadConfig(dir string) Config {
 	}
 	if cfg.DeviceID == "" {
 		cfg.DeviceID = randomID(8)
+	}
+	if len(cfg.PhoneToken) < 8 {
+		cfg.PhoneToken = randomID(8)
 	}
 	if strings.TrimSpace(cfg.DeviceName) == "" {
 		cfg.DeviceName = defaultDeviceName()

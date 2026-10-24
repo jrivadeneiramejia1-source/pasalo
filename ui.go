@@ -87,6 +87,9 @@ func (u *UIServer) serve(ln net.Listener) {
 	api("POST /api/scan/deep", u.deepScan)
 	api("POST /api/firewall/fix", u.fixFirewall)
 	api("POST /api/phone/share", u.phoneShare)
+	api("POST /api/phone/rotate", u.phoneRotate)
+	api("POST /api/hotspot", u.hotspot)
+	api("POST /api/bluetooth", u.bluetooth)
 	api("GET /api/qr", u.qr)
 	api("POST /api/manual", u.manual)
 	api("POST /api/send", u.send)
@@ -343,6 +346,34 @@ func (u *UIServer) deepScan(w http.ResponseWriter, r *http.Request) {
 func (u *UIServer) fixFirewall(w http.ResponseWriter, r *http.Request) {
 	if err := u.app.fixFirewall(); err != nil {
 		fail(w, 500, err.Error())
+		return
+	}
+	ok(w)
+}
+
+func (u *UIServer) hotspot(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Action string `json:"action"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if err := u.app.hotspotAction(in.Action); err != nil {
+		fail(w, 500, capitalize(err.Error()))
+		return
+	}
+	ok(w)
+}
+
+func (u *UIServer) bluetooth(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Action string `json:"action"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if err := bluetoothAction(in.Action); err != nil {
+		fail(w, 500, capitalize(err.Error()))
 		return
 	}
 	ok(w)

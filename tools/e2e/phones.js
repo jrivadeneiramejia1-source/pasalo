@@ -21,8 +21,11 @@ const check = (name, ok) => { console.log((ok ? 'OK   ' : 'FALLA'), name); if (!
 (async () => {
   await api('receive', { on: true });
   await api('settings', { askConfirm: false });
-  const st = await api('state');
-  const url = st.phone.urls[0].replace(/^(https:\/\/)[^:/]+/, '$1127.0.0.1');
+  let st = await api('state');
+  // teléfonos de una prueba anterior que aún no salen de la sala confundirían los nombres: se espera a que se vacíe
+  for (let i = 0; i < 70 && st.phone.peers.length; i++) { await new Promise(r => setTimeout(r, 1000)); st = await api('state'); }
+  const urls = process.env.PASALO_PLAIN ? st.phone.httpUrls : st.phone.urls; // PASALO_PLAIN=1: por HTTP, sin cifrar
+  const url = urls[0].replace(/^(https?:\/\/)[^:/]+/, '$1127.0.0.1');
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined, args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
   const mk = async (name, dev, init) => {
     const ctx = await browser.newContext({ ...devices[dev], ignoreHTTPSErrors: true, acceptDownloads: true });

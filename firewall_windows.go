@@ -79,6 +79,8 @@ func runFirewallFixAsAdmin() int {
 	for p := range progs {
 		_ = netsh(`advfirewall firewall delete rule name=all program="` + p + `"`)
 	}
+	_ = netsh("advfirewall firewall delete rule name=Pasalo-TCP") // nombres de la versión 1.2
+	_ = netsh("advfirewall firewall delete rule name=Pasalo-UDP")
 	_ = netsh("advfirewall firewall delete rule name=" + fwTCPRule)
 	_ = netsh("advfirewall firewall delete rule name=" + fwUDPRule)
 	code := 0

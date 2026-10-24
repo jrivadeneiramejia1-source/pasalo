@@ -11,9 +11,9 @@ import (
 // Puertos que Pásalo necesita abiertos hacia adentro (TCP para recibir archivos,
 // UDP para que los demás equipos lo encuentren).
 const (
-	fwTCPRule  = "Pasalo-TCP"
-	fwUDPRule  = "Pasalo-UDP"
-	fwTCPPorts = "47625-47634"
+	fwTCPRule  = "Pasalo-TCP2" // el 2 marca el rango de puertos nuevo (hasta 47644); las reglas «Pasalo-TCP»/«Pasalo-UDP» de antes se borran
+	fwUDPRule  = "Pasalo-UDP2"
+	fwTCPPorts = "47625-47644" // 47625-47634: equipos y teléfonos (cifrado); 47635-47644: teléfono sin cifrar
 	fwUDPPort  = "47625"
 )
 

@@ -17,7 +17,7 @@ import (
 )
 
 // version se reemplaza al compilar (-ldflags "-X main.version=...").
-var version = "1.2.0"
+var version = "1.3.0"
 
 const defaultUIPort = 47611
 
@@ -98,6 +98,7 @@ func main() {
 	app.startDiscovery(*discPort, *discExtra)
 	app.refreshIntegration()
 	go app.refreshFirewall()
+	go app.hotspotRefresh()
 	if len(paths) > 0 {
 		app.addPaths(paths)
 		app.openSeq, app.openMode = 1, "send"

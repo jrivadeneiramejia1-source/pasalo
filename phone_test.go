@@ -287,8 +287,8 @@ func TestQRSVGAndUIEndpoints(t *testing.T) {
 	if code, ct, b := get("/api/qr?u=https://192.168.1.2:47625/m/aa/", "tok"); code != 200 || ct != "image/svg+xml" || !bytes.HasPrefix(b, []byte("<svg")) {
 		t.Fatalf("QR = %d %s", code, ct)
 	}
-	if code, _, _ := get("/api/qr?u=http://x/", "tok"); code != 400 {
-		t.Fatalf("QR de una dirección que no es https = %d", code)
+	if code, _, _ := get("/api/qr?u=ftp://x/", "tok"); code != 400 {
+		t.Fatalf("QR de una dirección que no es web ni Wi-Fi = %d", code)
 	}
 	req, _ := http.NewRequest("POST", base+"/api/phone/share", strings.NewReader(`{"on":true}`))
 	req.Header.Set("X-Pasalo-Token", "tok")
@@ -307,4 +307,60 @@ func TestQRSVGAndUIEndpoints(t *testing.T) {
 		}
 	}
 
+}
+
+func TestPhonePageAlsoOverPlainHTTPButOnlyThePhoneRoutes(t *testing.T) {
+	a := newTestApp(t, "PC-HTTP")
+	if a.httpPort == 0 {
+		t.Skip("no se pudo abrir el puerto HTTP en este entorno")
+	}
+	base := fmt.Sprintf("http://127.0.0.1:%d", a.httpPort)
+	get := func(path string) int {
+		resp, err := http.Get(base + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	tok := a.phone.token
+	if c := get("/m/" + tok + "/"); c != 200 {
+		t.Fatalf("página por HTTP = %d", c)
+	}
+	if c := get("/m/" + tok + "/api/info"); c != 200 {
+		t.Fatalf("info por HTTP = %d", c)
+	}
+	if c := get("/m/malaclave/api/info"); c != 404 {
+		t.Fatalf("clave mala por HTTP = %d", c)
+	}
+	// nada del protocolo entre computadores se ofrece sin cifrar
+	for _, p := range []string{"/v1/info", "/v1/status/x/0"} {
+		if c := get(p); c != 404 {
+			t.Fatalf("%s sin cifrar = %d, esperaba 404", p, c)
+		}
+	}
+	st := a.snapshot()
+	for _, u := range st.Phone.HTTPURLs {
+		if !strings.HasPrefix(u, "http://") || !strings.Contains(u, fmt.Sprintf(":%d/m/%s/", a.httpPort, tok)) {
+			t.Fatalf("dirección HTTP inesperada: %s", u)
+		}
+	}
+	if len(st.Phone.HTTPURLs) != len(st.Phone.URLs) {
+		t.Fatalf("debía haber una dirección HTTP por cada HTTPS")
+	}
+}
+
+func TestPhoneTokenIsStableAndCanBeChanged(t *testing.T) {
+	dir := t.TempDir()
+	a := newApp(filepath.Join(dir, "d"))
+	b := newApp(filepath.Join(dir, "d")) // "reabrir" el programa
+	if a.phone.token == "" || a.phone.token != b.phone.token {
+		t.Fatalf("la clave debía conservarse al reabrir: %q vs %q", a.phone.token, b.phone.token)
+	}
+	old := a.phone.token
+	a.rotatePhoneToken()
+	c := newApp(filepath.Join(dir, "d"))
+	if a.phone.token == old || c.phone.token != a.phone.token {
+		t.Fatalf("la clave nueva debía cambiar y guardarse")
+	}
 }

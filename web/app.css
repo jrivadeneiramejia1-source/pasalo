@@ -461,3 +461,10 @@ main { max-width: 1060px; margin: 0 auto; padding: 28px 24px 56px; }
 .phone-steps { flex: 1; min-width: 200px; }
 .phone-steps .lead { font-weight: 600; margin-bottom: 4px; }
 .phone-steps .ips { justify-content: flex-start; }
+
+.link-btn { background: none; border: 0; padding: 0; color: var(--blue-text); font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+.net-block { padding: 14px 0; border-top: 1px dashed var(--line-strong); }
+.net-block:first-child { border-top: 0; padding-top: 4px; }
+.net-block h4 { margin: 0 0 6px; font-size: 15px; font-weight: 800; display: flex; align-items: center; gap: 8px; }
+.net-block .cap { font-size: 12.5px; font-weight: 700; color: var(--ink-3); margin-bottom: 6px; }
+.net-block .qr { width: 150px; height: 150px; }

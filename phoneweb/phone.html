@@ -9,6 +9,9 @@
 <title>Pásalo</title>
 <link rel="manifest" href="static/manifest.webmanifest">
 <link rel="icon" href="static/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="static/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Pásalo">
 <style>
 :root{--bg:#f6f7fb;--card:#fff;--ink:#1b1f2a;--mute:#667085;--line:#e4e7ee;--brand:#2f6df6;--brand-ink:#fff;--ok:#12805c;--bad:#c4321f;--coral:#e8573d;--soft:#eef2ff}
 @media (prefers-color-scheme:dark){:root{--bg:#10131a;--card:#1a1f2b;--ink:#eef1f7;--mute:#9aa3b5;--line:#2a3141;--brand:#6c9bff;--brand-ink:#0b1020;--ok:#4cc79a;--bad:#ff7d6b;--coral:#ff8a70;--soft:#202a44}}
@@ -138,6 +141,14 @@ video{width:100%;border-radius:16px;background:#000;max-height:46vh;object-fit:c
 
   <button class="btn ghost" id="pairBtn" style="margin-top:14px">Conectar con un código (sin computador)</button>
 </section>
+
+<details class="card" id="iconHelp">
+  <summary class="link" style="display:inline-block">Dejar Pásalo como icono en este teléfono</summary>
+  <p class="muted" style="margin-top:10px">Así lo abres con un toque, sin escanear el código otra vez.</p>
+  <div class="step"><b>1</b><span><b>iPhone (Safari):</b> toca el botón de compartir ⬆ → <b>Agregar a pantalla de inicio</b>.</span></div>
+  <div class="step"><b>1</b><span><b>Android (Chrome):</b> toca los 3 puntos ⋮ → <b>Agregar a la pantalla principal</b> (o <b>Instalar aplicación</b>).</span></div>
+  <p class="muted" style="margin-top:8px">El icono sirve mientras el computador tenga Pásalo abierto y siga con la misma dirección (si no abre, escanea el código otra vez). Si la clave se cambió en el computador, hay que dejar el icono de nuevo.</p>
+</details>
 
 <footer>Pásalo <span id="ver"></span> · los archivos van directo entre tus equipos, sin internet.</footer>
 </main>

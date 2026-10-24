@@ -246,6 +246,7 @@ func (a *App) startPeerServer(preferred int) error {
 		IdleTimeout:       60 * time.Second,
 		TLSNextProto:      map[string]func(*http.Server, *tls.Conn, http.Handler){},
 	}
+	a.startPhoneHTTP(preferred)
 	a.cleanRelays(true) // el buzón de paso entre teléfonos no sobrevive a un reinicio
 	go func() { _ = srv.Serve(tls.NewListener(ln, tlsCfg)) }()
 	go a.sessionJanitor()

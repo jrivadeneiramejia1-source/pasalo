@@ -39,16 +39,22 @@ Para quitarlo: *Quitar de Compartir* en Ajustes.
 2. En *Enviar* aparece **Buscar a fondo**, que revisa toda la red por si el router no deja pasar los anuncios.
 3. Si ves el equipo con un aviso naranja, el mensaje dice exactamente qué pasa (Firewall, Pásalo cerrado, otra red).
    Si el equipo tiene un **antivirus con firewall propio** (ESET, Kaspersky, Avast…), «Arreglar conexión» no lo controla: hay que
-   permitir Pásalo (o los puertos TCP 47625-47634 y UDP 47625) en ese programa.
+   permitir Pásalo (o los puertos TCP 47625-47644 y UDP 47625) en ese programa.
 4. Último recurso: escribir su dirección en *¿No aparece? Conéctalo con su dirección* (se ve en la pantalla Recibir del otro equipo).
 
-### Si no están en la misma Wi-Fi
+### Si no están en la misma Wi-Fi (como ShareIt)
 
-Pásalo necesita que los dos equipos estén en la misma red. Sin router común hay tres salidas (también explicadas dentro de la app):
-**cable de red directo** entre los dos (el más rápido; Pásalo reconoce las direcciones automáticas 169.254.x.x),
-**zona Wi-Fi de Windows** (*Configuración → Red e Internet → Zona con cobertura inalámbrica móvil*) o **zona Wi-Fi del teléfono**.
-No se usa Bluetooth a propósito: es de 10 a 100 veces más lento que el Wi-Fi, hay que emparejar los equipos y
-fallaría justo con archivos pesados.
+Pásalo necesita que los dos equipos estén en la misma red, pero uno puede **crear la red** y el otro unirse (*Recibir* o *Enviar* →
+**Sin Wi-Fi en común**):
+- **Crear Wi-Fi** (Windows): prende la zona Wi-Fi del computador, muestra su nombre y clave y dos códigos QR: el primero hace que el
+  teléfono se una a esa Wi-Fi y el segundo abre Pásalo. Windows necesita tener alguna conexión (Wi-Fi o cable, aunque no haya internet)
+  para poder compartirla; si no se puede, la app lo dice y se activa a mano en *Configuración → Red e Internet → Zona con cobertura
+  inalámbrica móvil*. Los equipos conectados a ella aparecen solos en «Enviar» (la dirección del computador es 192.168.137.1).
+- **Zona Wi-Fi del teléfono:** se activa en el teléfono y el computador se une a ella; funciona igual.
+- **Cable de red directo** entre los dos computadores (el más rápido; Pásalo reconoce las direcciones automáticas 169.254.x.x).
+- **Bluetooth:** botones *Emparejar*, *Enviar por Bluetooth* y *Recibir por Bluetooth* que abren el asistente de Bluetooth de Windows
+  (`fsquirt`). Es el de Windows, no uno propio de Pásalo: ahí se eligen el teléfono y los archivos. Es muy lento (unos 100 a 300 KB/s):
+  sirve para fotos y documentos; una película de 1,5 GB tardaría horas. No funciona con iPhone.
 
 ## Teléfonos
 
@@ -89,8 +95,13 @@ teléfono pueda «esperar visitas» como el computador. No se puede hacer para i
 
 - El teléfono debe estar en la **misma Wi-Fi** que el computador (o que el otro teléfono). La primera vez el navegador avisa
   «La conexión no es privada»: es normal, Pásalo usa un certificado propio (los datos van cifrados y no salen a internet).
-  Tocar **Avanzado → Continuar**. El código QR del computador lleva una clave que cambia cada vez que se abre Pásalo; sin ella el
-  servidor responde «no existe».
+  Tocar **Avanzado → Continuar**. El código QR del computador lleva una clave (fija, se guarda; se cambia con «Cambiar la clave»); sin
+  ella el servidor responde «no existe».
+- **Si al teléfono le sale un aviso rojo y no deja seguir:** en el código del teléfono, tocar «Usar el código sin aviso». Usa un puerto
+  sin cifrar (TCP 47635-47644) que solo sirve la página del teléfono: abre sin avisos, pero otros conectados a esa Wi-Fi podrían espiar.
+  Es opcional; el código normal sigue siendo el cifrado.
+- **Dejarlo como icono en el teléfono:** la página trae las instrucciones al final («Dejar Pásalo como icono»). Como la clave es fija,
+  el icono sigue sirviendo mientras el computador tenga Pásalo abierto y la misma dirección.
 - **Enviar al computador y bajar del computador** no tienen límite de tamaño (van directo al disco, y si se corta se continúa).
 - **Recibir directo en un teléfono** guarda el archivo en la memoria de la página hasta que se pulsa **Guardar**: archivos de más de
   ~1,5 GB pueden fallar según el teléfono (la app avisa). Para esos, usar «Por el computador».
@@ -104,7 +115,7 @@ teléfono pueda «esperar visitas» como el computador. No se puede hacer para i
 - **Firewall**: la primera vez Windows pide permiso de red. Marcar **Redes privadas** y *Permitir acceso*;
   sin eso este equipo puede enviar, pero no recibir. Si se pulsó *Cancelar*, o el programa se movió de carpeta
   (por ejemplo al instalarlo), usa **Ajustes → Conexión → Arreglar conexión**: crea reglas por puerto
-  (TCP 47625-47634 y UDP 47625, solo para la red local, en todos los perfiles) y borra las de «Bloquear».
+  (TCP 47625-47644 y UDP 47625, solo para la red local, en todos los perfiles) y borra las de «Bloquear».
 - Usa **WebView2** (viene con Windows 10/11 actualizado). Si falta, abre la interfaz con Edge o Chrome.
 
 ## Cómo funciona
@@ -149,6 +160,7 @@ reach.go         comprobar por TCP a qué direcciones se puede entrar, búsqueda
 firewall*.go     detectar el Firewall de Windows y «Arreglar conexión» (reglas por puerto, pide administrador)
 diskspace*.go    espacio libre del destino
 phone.go, phoneweb/  versión para teléfono: página, descargas, código QR
+nettools*.go     zona Wi-Fi de Windows (crear red propia, código QR de Wi-Fi) y asistente de Bluetooth de Windows
 room.go          sala de teléfonos (mensajes de conexión) y buzón de paso por el computador
 phoneweb/p2p.js  conexión directa entre teléfonos (WebRTC), códigos de conexión
 tools/build-pages.sh   arma la página «sin computador» como sitio web estático
@@ -166,4 +178,4 @@ web/             interfaz (HTML, CSS, JS, tipografía e iconos, sin internet)
 - El botón *Compartir* necesita el Modo de programador de Windows (paquete sin firmar) y que Pásalo esté instalado en este equipo.
 - Fuera de la misma red no funciona (no hay servidor intermedio, a propósito). Ver «Si no están en la misma Wi-Fi».
 - «Arreglar conexión» no puede saltarse una política de empresa que desactive las reglas locales del Firewall: ahí hay que pedírselo a quien administra el equipo.
-- La parte de Windows (Firewall, ventana, instalación) solo se puede probar en Windows; las pruebas automáticas la compilan y revisan, pero no la ejecutan.
+- La parte de Windows (Firewall, zona Wi-Fi, Bluetooth, ventana, instalación) solo se puede probar en Windows; las pruebas automáticas la compilan y revisan, pero no la ejecutan.

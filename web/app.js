@@ -338,6 +338,7 @@ function renderSend() {
   setText($("#deepLabel"), st.deepScan ? "Buscando a fondo…" : "Buscar a fondo");
   setHidden($("#deepHint"), st.devices.length > 0);
   renderPhoneBox($("#phoneSendBox"), "send");
+  renderNetTools($("#netToolsSend"));
   const line = $("#scanLine");
   if (!st.discoveryOk) {
     line.innerHTML = "Búsqueda automática no disponible";
@@ -386,6 +387,7 @@ function renderReceive() {
     setText($("#fwFix"), fw.busy ? "Esperando permiso…" : "Arreglar conexión");
   }
   renderPhoneBox($("#phoneRecvBox"), "recv");
+  renderNetTools($("#netToolsRecv"));
   const on = st.receiving;
   setText($("#rxName"), st.device.name);
   $("#rxRadar").classList.toggle("paused", !on);
@@ -441,13 +443,17 @@ function renderReceive() {
 
 /* ---- teléfono (código QR) ---- */
 let phoneIdx = 0;
+let phonePlain = store.get("pasalo.plain") === "1"; // código sin cifrar (el teléfono abre sin aviso de seguridad)
 function renderPhoneBox(box, kind) {
   const ph = st.phone;
   const open = box.parentElement.open;
   if (!open) return; // no se dibuja (ni se pide la imagen) mientras está cerrado
-  const urls = ph.urls;
+  const plain = phonePlain && ph.httpUrls.length > 0;
+  const urls = plain ? ph.httpUrls : ph.urls;
+  const fw = st.firewall;
+  const fwBad = fw.supported && (fw.status === "missing" || fw.status === "blocked");
   if (phoneIdx >= urls.length) phoneIdx = 0;
-  const sig = JSON.stringify([kind, urls, phoneIdx, kind === "send" ? st.selection.length : st.receiving, ph.peers]);
+  const sig = JSON.stringify([kind, urls, phoneIdx, kind === "send" ? st.selection.length : st.receiving, ph.peers, plain, fwBad]);
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   if (!urls.length) { box.innerHTML = '<p class="hint">Este equipo no está conectado a ninguna red.</p>'; return; }
@@ -455,17 +461,24 @@ function renderPhoneBox(box, kind) {
   const lead = kind === "send"
     ? (st.selection.length ? "El teléfono podrá bajar lo que elegiste en el paso 1." : "Primero elige en el paso 1 qué quieres enviar.")
     : (st.receiving ? "Desde el teléfono podrás enviar fotos, videos y archivos a este computador." : "Pulsa «Volver a recibir» para que el teléfono pueda enviar.");
-  const short = u.replace("https://", "").replace(/\/m\/.*$/, "");
+  const short = u.replace(/^https?:\/\//, "").replace(/\/m\/.*$/, "");
   box.innerHTML = `
     <div class="phone-grid">
       <img class="qr" alt="Código QR para el teléfono" width="180" height="180" src="/api/qr?u=${encodeURIComponent(u)}&t=${encodeURIComponent(TOKEN)}">
       <div class="phone-steps">
         <p class="lead">${esc(lead)}</p>
+        ${fwBad ? `<div class="warn-box" style="margin:8px 0"><b>Windows puede estar bloqueando al teléfono.</b> Si no abre, <button class="link-btn" data-act="fw">toca aquí para arreglar la conexión</button>.</div>` : ""}
         <ol class="steps">
-          <li>Conecta el teléfono a la <b>misma red Wi-Fi</b> que este computador.</li>
+          <li>Conecta el teléfono a la <b>misma red Wi-Fi</b> que este computador (o a la Wi-Fi que crees en «Sin Wi-Fi en común»).</li>
           <li>Abre la cámara y apunta al código.</li>
-          <li>Si el navegador dice <i>«La conexión no es privada»</i>, toca <b>Avanzado → Continuar</b>. Es normal: Pásalo usa un certificado propio y nada sale a internet.</li>
+          ${plain
+            ? "<li>Este código va <b>sin cifrar</b>: abre sin avisos, pero otros conectados a esta Wi-Fi podrían espiar. Úsalo solo en una red de confianza.</li>"
+            : "<li>Si el navegador dice <i>«La conexión no es privada»</i>, toca <b>Avanzado → Continuar</b>. Es normal: Pásalo usa un certificado propio y nada sale a internet.</li>"}
         </ol>
+        <p class="hint">${plain
+          ? `<button class="link-btn" data-act="secure">Volver al código seguro (con aviso)</button>`
+          : (ph.httpUrls.length ? `¿Al teléfono le sale un aviso rojo y no te deja seguir? <button class="link-btn" data-act="plain">Usar el código sin aviso</button>` : "")}
+          · <button class="link-btn" data-act="rotate" title="Los iconos que hayas guardado en teléfonos dejarán de servir">Cambiar la clave</button></p>
         <p class="hint">${ph.peers.length
           ? `Teléfonos conectados ahora: <b>${ph.peers.map(esc).join("</b>, <b>")}</b>. Entre ellos también pueden pasarse archivos.`
           : "Si dos teléfonos abren este código, también pueden pasarse archivos entre ellos (directo, o por este computador si hace falta)."}</p>
@@ -476,7 +489,13 @@ function renderPhoneBox(box, kind) {
 function bindPhone() {
   $$(".phone-box").forEach((box) => box.addEventListener("click", (e) => {
     const c = e.target.closest(".chip[data-i]");
-    if (c) { phoneIdx = +c.dataset.i; render(); }
+    if (c) { phoneIdx = +c.dataset.i; render(); return; }
+    const b = e.target.closest("[data-act]");
+    if (!b) return;
+    const act = b.dataset.act;
+    if (act === "plain" || act === "secure") { phonePlain = act === "plain"; store.set("pasalo.plain", phonePlain ? "1" : "0"); phoneIdx = 0; render(); }
+    else if (act === "fw") fixFirewall(b);
+    else if (act === "rotate" && confirm("Se cambia la clave del código. Los iconos o marcadores que hayas guardado en teléfonos dejarán de servir. ¿Continuar?")) { act2("phone/rotate"); }
   }));
   $("#phoneSend").addEventListener("toggle", (e) => {
     act("phone/share", { on: e.currentTarget.open });
@@ -484,6 +503,66 @@ function bindPhone() {
     render();
   });
   $("#phoneRecv").addEventListener("toggle", () => { $("#phoneRecvBox").dataset.sig = ""; render(); });
+  for (const id of ["#netRecv", "#noSameNet"]) $(id).addEventListener("toggle", () => { $("#netToolsRecv").dataset.sig = ""; $("#netToolsSend").dataset.sig = ""; render(); });
+  document.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-net]");
+    if (!b) return;
+    const [kind, what] = b.dataset.net.split("-");
+    if (kind === "hs") {
+      if (what === "start") toast("Creando la Wi-Fi… puede tardar unos segundos.", "info", 6000);
+      const r = await act("hotspot", { action: what });
+      if (r && what === "start") toast("Listo: tu Wi-Fi está prendida.", "ok");
+    } else if (kind === "bt") {
+      const r = await act("bluetooth", { action: what });
+      if (r && what !== "settings") toast("Se abrió el asistente de Bluetooth de Windows. Elige ahí el teléfono y los archivos.", "info", 7000);
+    }
+  });
+}
+
+const act2 = (path, body) => act(path, body || {});
+
+/* ---- Sin Wi-Fi en común: Wi-Fi propia, Bluetooth, cable ---- */
+function renderNetTools(box) {
+  if (!box.parentElement.open) return;
+  const h = st.hotspot;
+  const sig = JSON.stringify([h, st.bluetooth, st.phone.urls, st.phone.httpUrls, phonePlain]);
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  const qr = (text, alt) => `<img class="qr" alt="${esc(alt)}" width="150" height="150" src="/api/qr?u=${encodeURIComponent(text)}&t=${encodeURIComponent(TOKEN)}">`;
+  let html = "";
+  if (h.supported) {
+    if (h.on) {
+      const list = phonePlain && st.phone.httpUrls.length ? st.phone.httpUrls : st.phone.urls;
+      const url = list.find((u) => u.includes("192.168.137.")) || list[0];
+      html += `<div class="net-block"><h4><svg class="ic"><use href="icons.svg#i-wifi"/></svg>Tu Wi-Fi está prendida</h4>
+        <p class="muted">Nombre: <b class="mono">${esc(h.ssid)}</b> · Clave: <b class="mono">${esc(h.pass)}</b></p>
+        <div class="phone-grid">
+          <div><div class="cap">1. Conecta el teléfono</div>${qr(h.wifiQr, "Código para entrar a la Wi-Fi")}</div>
+          ${url ? `<div><div class="cap">2. Abre Pásalo</div>${qr(url, "Código de Pásalo")}</div>` : ""}
+          <div class="phone-steps"><ol class="steps"><li>En el otro equipo abre la cámara y apunta al primer código (o busca esa red Wi-Fi y escribe la clave).</li><li>Cuando se conecte, apunta al segundo código (si es otro computador con Pásalo, aparece solo en «Enviar»).</li></ol>
+          <p class="hint">Apágala cuando termines.</p></div>
+        </div>
+        <button class="btn btn-ghost btn-sm" data-net="hs-stop">Apagar mi Wi-Fi</button></div>`;
+    } else {
+      html += `<div class="net-block"><h4><svg class="ic"><use href="icons.svg#i-wifi"/></svg>Crear mi propia Wi-Fi</h4>
+        <p class="muted">Como ShareIt: este computador crea una red y el otro equipo (teléfono o computador) se conecta a ella. No hace falta que haya router ni que estén en la misma red.</p>
+        <button class="btn btn-primary btn-sm" data-net="hs-start" ${h.busy ? "disabled" : ""}>${h.busy ? "Creando…" : "Crear Wi-Fi"}</button>
+        <p class="hint">Windows pide tener alguna conexión (Wi-Fi o cable) para poder compartirla; si no, actívala a mano en Configuración → Red e Internet → Zona con cobertura inalámbrica móvil. Si tu compañero ya tiene su Wi-Fi o zona Wi-Fi del teléfono, solo conéctate a esa.</p></div>`;
+    }
+  }
+  if (st.bluetooth) {
+    html += `<div class="net-block"><h4><svg class="ic"><use href="icons.svg#i-send"/></svg>Por Bluetooth (sin Wi-Fi)</h4>
+      <p class="muted">Abre el asistente de Bluetooth de Windows. Primero hay que <b>emparejar</b> el teléfono. Es muy lento (unos 100 a 300 KB por segundo): sirve para fotos y documentos, no para películas. En iPhone no funciona con Windows.</p>
+      <div class="line" style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-ghost btn-sm" data-net="bt-settings">Emparejar</button>
+        <button class="btn btn-ghost btn-sm" data-net="bt-send">Enviar por Bluetooth</button>
+        <button class="btn btn-ghost btn-sm" data-net="bt-receive">Recibir por Bluetooth</button></div></div>`;
+  }
+  html += `<div class="net-block"><h4><svg class="ic"><use href="icons.svg#i-wifi-off"/></svg>Otras formas</h4><ol class="steps">
+      <li><b>Con cable:</b> un cable de red directo entre los dos computadores. Espera un minuto a que Windows los reconozca; es lo más rápido.</li>
+      <li><b>Zona Wi-Fi del teléfono:</b> actívala en el teléfono (Compartir internet) y conecta el computador a esa red. Funciona igual y no gasta datos para pasar archivos entre ustedes.</li>
+      <li><b>Dos teléfonos sin computador:</b> uno activa su zona Wi-Fi, el otro se conecta, y abren la página «sin computador» de Pásalo (ver el README).</li></ol></div>`;
+  box.innerHTML = html;
 }
 
 /* ---- Firewall ---- */

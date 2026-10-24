@@ -35,6 +35,7 @@ type App struct {
 	fp       string
 	peerPort int
 	discPort int
+	httpPort int // puerto HTTP (sin cifrar) de la página del teléfono; 0 si no se pudo abrir
 
 	selection []*FileItem
 	receiving bool
@@ -70,6 +71,7 @@ type App struct {
 	verifying map[string]bool // equipos que se están comprobando ahora
 	deepBusy  bool            // hay una búsqueda a fondo en curso
 	fw        FirewallView
+	hot       HotspotView
 	phone     phoneShare
 	room      room
 }
@@ -209,6 +211,8 @@ type State struct {
 	DataDir     string          `json:"dataDir"`
 	Firewall    FirewallView    `json:"firewall"`
 	Phone       PhoneView       `json:"phone"`
+	Hotspot     HotspotView     `json:"hotspot"`
+	Bluetooth   bool            `json:"bluetooth"`
 	DeepScan    bool            `json:"deepScan"`
 }
 
@@ -230,9 +234,9 @@ func newApp(dataDir string) *App {
 		subs:      map[chan struct{}]struct{}{},
 		nudge:     make(chan struct{}, 1),
 		win:       noWindow{},
-		phone:     phoneShare{token: randomID(8)},
 		room:      newRoom(),
 	}
+	a.phone.token = a.cfg.PhoneToken
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		log.Printf("no pude crear %s: %v", dataDir, err)
 	}
@@ -381,6 +385,8 @@ func (a *App) snapshot() State {
 		DiscoveryOK: a.disc != nil && a.disc.ok,
 		DataDir:     a.dataDir,
 		Firewall:    a.fw,
+		Hotspot:     a.hot,
+		Bluetooth:   hotspotSupported(),
 		DeepScan:    a.deepBusy,
 		Device: DeviceView{
 			ID:   a.cfg.DeviceID,

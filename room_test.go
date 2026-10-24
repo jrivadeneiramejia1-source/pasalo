@@ -300,7 +300,6 @@ func TestRelayResumesAndCleansUp(t *testing.T) {
 	if code := ana.postJSON("api/finish/"+or.Session, nil, nil); code != 200 {
 		t.Fatalf("finish = %d", code)
 	}
-	luis.postJSON("api/room/leave", map[string]string{"id": luis.id}, nil)
 	var or3 offerResp
 	luis2 := newPhoneT(t, a, "Luis2")
 	ana.postJSON("api/room/relay/offer", map[string]any{"id": ana.id, "to": luis2.id, "files": []map[string]any{{"name": "c.txt", "size": 3}}}, &or3)
@@ -348,4 +347,38 @@ func TestRelayRefusals(t *testing.T) {
 		t.Fatalf("sin espacio = %d %+v", code, er)
 	}
 	_ = filepath.Join
+}
+
+func TestRelayIsDeletedWhenTheRecipientLeavesOrExpires(t *testing.T) {
+	a := newTestApp(t, "PC")
+	a.setReceiving(true)
+	ana, luis, eva := newPhoneT(t, a, "Ana"), newPhoneT(t, a, "Luis"), newPhoneT(t, a, "Eva")
+	send := func(to *phoneT) {
+		var or offerResp
+		ana.postJSON("api/room/relay/offer", map[string]any{"id": ana.id, "to": to.id, "files": []map[string]any{{"name": "a.txt", "size": 3}}}, &or)
+		relayUpload(t, ana, or.Session, 0, []byte("abc"), 0)
+		if code := ana.postJSON("api/finish/"+or.Session, nil, nil); code != 200 {
+			t.Fatalf("finish = %d", code)
+		}
+	}
+	send(luis)
+	send(eva)
+	if entries, _ := os.ReadDir(a.spoolDir()); len(entries) != 2 {
+		t.Fatalf("debía haber 2 envíos esperando: %d", len(entries))
+	}
+	// Luis cierra la página: lo suyo se borra al instante
+	luis.postJSON("api/room/leave", map[string]string{"id": luis.id}, nil)
+	if entries, _ := os.ReadDir(a.spoolDir()); len(entries) != 1 {
+		t.Fatalf("lo de Luis debía borrarse: %d", len(entries))
+	}
+	// Eva deja de dar señales (se le fue la Wi-Fi): se borra cuando la sala se limpia
+	a.room.mu.Lock()
+	a.room.peers[eva.id].seen = time.Now().Add(-2 * peerTTL)
+	a.room.mu.Unlock()
+	a.cleanRelays(false)
+	ana.get("api/room/peers?id=" + ana.id) // cualquier consulta limpia la sala
+	a.sweepDoomed()
+	if entries, _ := os.ReadDir(a.spoolDir()); len(entries) != 0 {
+		t.Fatalf("lo de Eva debía borrarse: %d", len(entries))
+	}
 }

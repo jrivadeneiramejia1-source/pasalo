@@ -2,7 +2,7 @@
 /* Pásalo — copia sin conexión de la página (solo cuando se abre desde un sitio web, sin computador).
    Después de abrirla una vez con internet, sigue funcionando sin internet. */
 const CACHE = "pasalo-v1";
-const FILES = ["./", "static/qr-gen.js", "static/qr-scan.js", "static/p2p.js", "static/phone.js", "static/icon.svg", "static/manifest.webmanifest"];
+const FILES = ["./", "static/qr-gen.js", "static/qr-scan.js", "static/p2p.js", "static/phone.js", "static/icon.svg", "static/icon-180.png", "static/icon-192.png", "static/icon-512.png", "static/manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));

@@ -74,6 +74,7 @@ type room struct {
 	mu     sync.Mutex
 	peers  map[string]*roomPeer
 	relays map[string]*relay
+	doomed []string // carpetas del buzón por borrar (su destinatario ya no está)
 	seq    int
 }
 
@@ -84,11 +85,33 @@ func newRoom() room {
 func (r *room) pruneLocked() (changed bool) {
 	for id, p := range r.peers {
 		if time.Since(p.seen) > peerTTL {
-			delete(r.peers, id)
+			r.dropPeerLocked(id)
 			changed = true
 		}
 	}
 	return changed
+}
+
+// dropPeerLocked saca a un teléfono de la sala y marca para borrar lo que se le estaba guardando en el buzón.
+func (r *room) dropPeerLocked(id string) {
+	delete(r.peers, id)
+	for rid, rl := range r.relays {
+		if rl.to == id {
+			r.doomed = append(r.doomed, rl.dir)
+			delete(r.relays, rid)
+		}
+	}
+}
+
+// sweepDoomed borra del disco lo que quedó marcado.
+func (a *App) sweepDoomed() {
+	a.room.mu.Lock()
+	dirs := a.room.doomed
+	a.room.doomed = nil
+	a.room.mu.Unlock()
+	for _, d := range dirs {
+		_ = os.RemoveAll(d)
+	}
 }
 
 // names devuelve los nombres de los teléfonos que están en la sala ahora.
@@ -107,6 +130,7 @@ func (a *App) spoolDir() string { return filepath.Join(a.dataDir, relayDirName) 
 
 // cleanRelays borra lo que haya quedado en el buzón (al abrir el programa y cada tanto).
 func (a *App) cleanRelays(all bool) {
+	a.sweepDoomed()
 	if all {
 		_ = os.RemoveAll(a.spoolDir())
 		return
@@ -201,8 +225,9 @@ func (a *App) roomLeave(w http.ResponseWriter, r *http.Request) {
 	}
 	a.room.mu.Lock()
 	_, existed := a.room.peers[in.ID]
-	delete(a.room.peers, in.ID)
+	a.room.dropPeerLocked(in.ID)
 	a.room.mu.Unlock()
+	a.sweepDoomed()
 	if existed {
 		a.touch()
 	}

@@ -109,12 +109,7 @@
             </details>
             <details class="manual" id="noSameNet">
               <summary><svg class="ic"><use href="icons.svg#i-wifi-off"/></svg>¿No están en la misma Wi-Fi?</summary>
-              <ol class="steps">
-                <li><b>Con cable:</b> conecta un cable de red directo entre los dos computadores. Espera un minuto a que Windows los reconozca y Pásalo los encuentra solo (es lo más rápido).</li>
-                <li><b>Con una zona Wi-Fi:</b> en un computador abre <b>Configuración → Red e Internet → Zona con cobertura inalámbrica móvil</b> y actívala. En el otro, conéctate a esa red Wi-Fi.</li>
-                <li><b>Con un teléfono:</b> activa «Compartir internet» (zona Wi-Fi) en el teléfono y conecta los dos computadores a esa red.</li>
-              </ol>
-              <p class="hint">Después de conectarlos, vuelve aquí: aparecerán en la lista.</p>
+              <div class="phone-box" id="netToolsSend"></div>
             </details>
             <details class="manual" id="phoneSend">
               <summary><svg class="ic"><use href="icons.svg#i-smartphone"/></svg>Enviar a un teléfono</summary>
@@ -198,6 +193,11 @@
       <details class="card phone-card" id="phoneRecv">
         <summary><span class="fi"><svg class="ic"><use href="icons.svg#i-smartphone"/></svg></span><div class="grow"><b>Recibir desde un teléfono</b><span>Sin instalar nada: el teléfono escanea un código.</span></div><svg class="ic chev"><use href="icons.svg#i-chevron-right"/></svg></summary>
         <div class="phone-box" id="phoneRecvBox"></div>
+      </details>
+
+      <details class="card phone-card" id="netRecv">
+        <summary><span class="fi"><svg class="ic"><use href="icons.svg#i-wifi-off"/></svg></span><div class="grow"><b>Sin Wi-Fi en común</b><span>Crear mi propia Wi-Fi, Bluetooth o cable.</span></div><svg class="ic chev"><use href="icons.svg#i-chevron-right"/></svg></summary>
+        <div class="phone-box" id="netToolsRecv"></div>
       </details>
 
       <div class="section-h"><h3>Recibidos</h3></div>

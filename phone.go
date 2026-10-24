@@ -7,6 +7,7 @@ import (
 	"embed"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net"
 	"net/http"
@@ -35,21 +36,64 @@ type phoneShare struct {
 
 // PhoneView es lo que la interfaz necesita para mostrar el código QR.
 type PhoneView struct {
-	URLs  []string `json:"urls"`
-	Share bool     `json:"share"`
-	Peers []string `json:"peers"` // teléfonos que están abiertos ahora en la sala
+	URLs []string `json:"urls"`
+	// HTTPURLs es lo mismo pero sin cifrar: el teléfono abre sin aviso de seguridad. Otros equipos de la
+	// misma Wi-Fi podrían espiarlo, por eso es una opción y no lo normal.
+	HTTPURLs []string `json:"httpUrls"`
+	Share    bool     `json:"share"`
+	Peers    []string `json:"peers"` // teléfonos que están abiertos ahora en la sala
 }
 
 // phoneViewLocked arma las direcciones que van en el código QR (con a.mu tomado).
 func (a *App) phoneViewLocked(ips []string) PhoneView {
-	v := PhoneView{URLs: []string{}, Share: a.phone.share, Peers: a.room.names()}
+	v := PhoneView{URLs: []string{}, HTTPURLs: []string{}, Share: a.phone.share, Peers: a.room.names()}
 	if a.peerPort == 0 || a.phone.token == "" {
 		return v
 	}
 	for _, ip := range ips {
 		v.URLs = append(v.URLs, "https://"+net.JoinHostPort(ip, strconv.Itoa(a.peerPort))+"/m/"+a.phone.token+"/")
+		if a.httpPort != 0 {
+			v.HTTPURLs = append(v.HTTPURLs, "http://"+net.JoinHostPort(ip, strconv.Itoa(a.httpPort))+"/m/"+a.phone.token+"/")
+		}
 	}
 	return v
+}
+
+// startPhoneHTTP abre, además del puerto cifrado, uno sin cifrar que solo sirve la página del teléfono
+// (nada de lo que usan los computadores). Existe porque algunos teléfonos no dejan abrir páginas
+// con certificado propio; es opcional y el código QR normal sigue siendo el cifrado.
+func (a *App) startPhoneHTTP(base int) {
+	var ln net.Listener
+	var err error
+	if base == 0 {
+		ln, err = net.Listen("tcp", ":0")
+	} else {
+		for i := 0; i < 10; i++ {
+			if ln, err = net.Listen("tcp", ":"+strconv.Itoa(base+10+i)); err == nil {
+				break
+			}
+		}
+	}
+	if err != nil {
+		log.Printf("no pude abrir el puerto sin cifrar para el teléfono: %v", err)
+		return
+	}
+	a.httpPort = ln.Addr().(*net.TCPAddr).Port
+	mux := http.NewServeMux()
+	a.phoneRoutes(mux)
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+}
+
+// rotatePhoneToken cambia la clave del código QR (los iconos o marcadores guardados en teléfonos dejan de servir).
+func (a *App) rotatePhoneToken() {
+	a.mu.Lock()
+	a.cfg.PhoneToken = randomID(8)
+	a.phone.token = a.cfg.PhoneToken
+	cfg := a.cfg
+	a.mu.Unlock()
+	_ = saveConfig(a.dataDir, cfg)
+	a.touch()
 }
 
 func (a *App) setPhoneShare(on bool) {
@@ -281,7 +325,7 @@ func qrSVG(text string) ([]byte, error) {
 
 func (u *UIServer) qr(w http.ResponseWriter, r *http.Request) {
 	text := r.URL.Query().Get("u")
-	if !strings.HasPrefix(text, "https://") || len(text) > 300 {
+	if !(strings.HasPrefix(text, "https://") || strings.HasPrefix(text, "http://") || strings.HasPrefix(text, "WIFI:")) || len(text) > 300 {
 		fail(w, 400, "dirección inválida")
 		return
 	}
@@ -292,6 +336,11 @@ func (u *UIServer) qr(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "image/svg+xml")
 	_, _ = w.Write(svg)
+}
+
+func (u *UIServer) phoneRotate(w http.ResponseWriter, r *http.Request) {
+	u.app.rotatePhoneToken()
+	ok(w)
 }
 
 func (u *UIServer) phoneShare(w http.ResponseWriter, r *http.Request) {
