@@ -7,38 +7,96 @@
 <meta name="pasalo-token" content="__TOKEN__">
 <title>Pásalo</title>
 <link rel="icon" type="image/svg+xml" href="icon.svg">
+<script>
+try {
+  var _t = localStorage.getItem("pasalo.theme");
+  if (_t === "light" || _t === "dark") document.documentElement.dataset.theme = _t;
+} catch (e) {}
+</script>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <div id="app">
   <header class="topbar">
-    <button class="brand" id="brand" aria-label="Ir al inicio"><img src="icon.svg" alt=""><span>Pásalo</span></button>
+    <button class="brand" id="brand" aria-label="Ir al inicio">
+      <img src="icon.svg" alt="">
+      <span>Pásalo</span>
+    </button>
+
+    <nav class="seg-nav" aria-label="Secciones principales">
+      <button type="button" class="seg-btn" data-nav="home" aria-current="page">Inicio</button>
+      <button type="button" class="seg-btn" data-nav="send">Enviar<span class="nav-badge" id="navSendCount" hidden></span></button>
+      <button type="button" class="seg-btn" data-nav="receive">Recibir<span class="nav-dot" id="navRecvDot" hidden></span></button>
+    </nav>
+
     <div class="spacer"></div>
-    <div class="me" id="me" title="Así te ven los demás equipos">
-      <svg class="ic"><use href="icons.svg#i-laptop"/></svg><b id="meName"></b><span class="mono" id="meIp"></span>
-    </div>
-    <button class="icon-btn" id="btnSettings" aria-label="Ajustes" title="Ajustes"><svg class="ic lg"><use href="icons.svg#i-settings"/></svg></button>
+
+    <button type="button" class="net-pill" id="netPill" title="Estado de conexión por Internet">
+      <span class="dot" aria-hidden="true"></span>
+      <span class="lbl" id="netPillText">Red local</span>
+    </button>
+
+    <button type="button" class="me" id="me" title="Así te ven los demás equipos (clic para copiar tu IP)">
+      <svg class="ic"><use href="icons.svg#i-laptop"/></svg>
+      <b id="meName"></b>
+      <span class="mono" id="meIp"></span>
+    </button>
+
+    <button type="button" class="icon-btn" id="btnTheme" aria-label="Cambiar tema" title="Cambiar tema (Claro / Oscuro / Sistema)">
+      <svg class="ic lg" id="themeIcon"><use href="icons.svg#i-moon"/></svg>
+    </button>
+    <button type="button" class="icon-btn" id="btnSettings" aria-label="Ajustes" title="Ajustes">
+      <svg class="ic lg"><use href="icons.svg#i-settings"/></svg>
+    </button>
   </header>
+
   <div class="offline" id="offline" hidden>Se perdió la conexión con Pásalo. Cierra la ventana y ábrela de nuevo.</div>
 
   <main>
     <!-- ================= INICIO ================= -->
     <section class="view" id="view-home" hidden>
       <div class="hero">
-        <h1>Pasa archivos entre computadores</h1>
-        <p>Por el mismo Wi-Fi o por Internet entre ciudades, incluso carpetas de más de 2 TB con reanudación automática. Directo de computador a computador.</p>
+        <h1 tabindex="-1">Pasa archivos entre computadores</h1>
+        <p>Directo de equipo a equipo, sin subir nada a la nube. Funciona en tu Wi-Fi o por Internet entre ciudades, incluso con carpetas de más de 2 TB y pausa/reanudación automática.</p>
       </div>
+
+      <div class="net-strip" id="homeNetStrip">
+        <div class="ns-item">
+          <svg class="ic"><use href="icons.svg#i-laptop"/></svg>
+          <span class="ns-k">Este equipo</span>
+          <b id="homeDevName"></b>
+        </div>
+        <span class="ns-sep" aria-hidden="true"></span>
+        <div class="ns-item">
+          <svg class="ic"><use href="icons.svg#i-wifi"/></svg>
+          <span class="ns-k">Wi-Fi local</span>
+          <span class="mono ns-v" id="homeLocalIp">—</span>
+        </div>
+        <span class="ns-sep" aria-hidden="true"></span>
+        <button type="button" class="ns-item ns-btn" id="homeRemoteBtn">
+          <svg class="ic"><use href="icons.svg#i-globe"/></svg>
+          <span class="ns-k">Por Internet</span>
+          <b class="ns-v" id="homeRemoteVal">Desactivado</b>
+        </button>
+      </div>
+
       <div class="actions">
-        <button class="action action-send" id="goSend">
-          <span class="bubble"><svg class="ic lg"><use href="icons.svg#i-arrow-up-right"/></svg></span>
+        <button type="button" class="action action-send" id="goSend">
+          <div class="action-top">
+            <span class="bubble"><svg class="ic lg"><use href="icons.svg#i-arrow-up-right"/></svg></span>
+            <span class="kbd-pill">Ctrl+O · Ctrl+V</span>
+          </div>
           <h2>Enviar</h2>
-          <p>Elige archivos o carpetas y mándalos a otro computador.</p>
+          <p>Elige, arrastra o pega archivos y carpetas para mandarlos a otro computador.</p>
           <span class="go">Elegir archivos <svg class="ic"><use href="icons.svg#i-arrow-right"/></svg></span>
         </button>
-        <button class="action action-recv" id="goRecv">
-          <span class="bubble"><svg class="ic lg"><use href="icons.svg#i-arrow-down-to-line"/></svg></span>
+        <button type="button" class="action action-recv" id="goRecv">
+          <div class="action-top">
+            <span class="bubble"><svg class="ic lg"><use href="icons.svg#i-arrow-down-to-line"/></svg></span>
+            <span class="kbd-pill" id="homeRecvBadge">Listo al abrir</span>
+          </div>
           <h2>Recibir</h2>
-          <p>Deja este computador listo y elige en qué carpeta se guardan.</p>
+          <p>Deja este computador visible y elige en qué carpeta se guardan los archivos.</p>
           <span class="go">Quedar listo <svg class="ic"><use href="icons.svg#i-arrow-right"/></svg></span>
         </button>
       </div>
@@ -49,50 +107,76 @@
           <b>Instala Pásalo en este equipo</b>
           <span>Así podrás enviar con clic derecho en cualquier archivo (<i>Enviar con Pásalo</i> o <i>Enviar a → Pásalo</i>) y anclarlo a la barra de tareas.</span>
         </div>
-        <button class="btn btn-quiet btn-sm" id="installLater">Ahora no</button>
-        <button class="btn btn-primary btn-sm" id="installNow">Instalar</button>
+        <button type="button" class="btn btn-quiet btn-sm" id="installLater">Ahora no</button>
+        <button type="button" class="btn btn-primary btn-sm" id="installNow">Instalar</button>
       </div>
 
-      <div class="section-h" id="recentHead" hidden><h3>Actividad reciente</h3><button class="btn btn-quiet btn-sm" id="clearRecent">Limpiar</button></div>
+      <div class="section-h" id="recentHead" hidden>
+        <h3>Actividad reciente</h3>
+        <button type="button" class="btn btn-quiet btn-sm" id="clearRecent">Limpiar</button>
+      </div>
       <ul class="list card" id="recentList" hidden></ul>
     </section>
 
     <!-- ================= ENVIAR ================= -->
     <section class="view" id="view-send" hidden>
       <div class="page-head">
-        <button class="back" data-back aria-label="Volver"><svg class="ic lg"><use href="icons.svg#i-arrow-left"/></svg></button>
-        <div><h1>Enviar</h1><p>Elige qué mandar y a cuál equipo.</p></div>
+        <button type="button" class="back" data-back aria-label="Volver"><svg class="ic lg"><use href="icons.svg#i-arrow-left"/></svg></button>
+        <div>
+          <h1 tabindex="-1">Enviar</h1>
+          <p>Elige, arrastra o pega (<kbd>Ctrl+V</kbd>) qué mandar y toca el equipo destino.</p>
+        </div>
       </div>
+
       <div class="grid-2">
         <div class="card" id="filesCard">
-          <div class="card-title"><span class="num">1</span><span class="grow">Qué enviar</span><button class="btn btn-quiet btn-sm" id="clearFiles" hidden>Quitar todo</button></div>
-          <div class="empty" id="sendEmpty">
+          <div class="card-title">
+            <span class="num">1</span>
+            <span class="grow">Qué enviar</span>
+            <button type="button" class="btn btn-quiet btn-sm" id="clearFiles" hidden>Quitar todo</button>
+          </div>
+
+          <div class="empty dropzone" id="sendEmpty">
             <div class="big"><svg class="ic xl"><use href="icons.svg#i-files"/></svg></div>
-            <h3>Elige lo que quieres enviar</h3>
-            <p>Puedes escoger varios archivos o una carpeta completa (incluso de varios TB).</p>
+            <h3>Elige o arrastra lo que vas a enviar</h3>
+            <p>Puedes soltar archivos aquí, pegarlos con <b>Ctrl+V</b> desde el Explorador o elegir una carpeta de varios TB.</p>
             <div class="btns">
-              <button class="btn btn-primary" id="pickFiles"><svg class="ic"><use href="icons.svg#i-file"/></svg>Archivos</button>
-              <button class="btn btn-ghost" id="pickFolder"><svg class="ic"><use href="icons.svg#i-folder"/></svg>Carpeta</button>
+              <button type="button" class="btn btn-primary" id="pickFiles"><svg class="ic"><use href="icons.svg#i-file"/></svg>Archivos</button>
+              <button type="button" class="btn btn-ghost" id="pickFolder"><svg class="ic"><use href="icons.svg#i-folder"/></svg>Carpeta</button>
+              <button type="button" class="btn btn-ghost" id="pasteFiles" title="Pegar archivos copiados en el Explorador (Ctrl+V)"><svg class="ic"><use href="icons.svg#i-clipboard"/></svg>Pegar</button>
             </div>
           </div>
+
           <div id="sendFilled" hidden>
+            <div class="filter-bar" id="fileFilterWrap" hidden>
+              <svg class="ic"><use href="icons.svg#i-search"/></svg>
+              <input class="filter-input" id="fileFilter" type="search" placeholder="Filtrar archivos en la lista…" autocomplete="off" spellcheck="false">
+              <span class="filter-count" id="fileFilterCount"></span>
+            </div>
             <ul class="list scroll" id="sendItems"></ul>
             <div class="list-foot">
               <span class="sum" id="sendSum"></span>
-              <button class="btn btn-ghost btn-sm" id="addFiles"><svg class="ic"><use href="icons.svg#i-plus"/></svg>Archivos</button>
-              <button class="btn btn-ghost btn-sm" id="addFolder"><svg class="ic"><use href="icons.svg#i-folder-plus"/></svg>Carpeta</button>
+              <div class="foot-btns">
+                <button type="button" class="btn btn-ghost btn-sm" id="addFiles"><svg class="ic"><use href="icons.svg#i-plus"/></svg>Archivos</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="addFolder"><svg class="ic"><use href="icons.svg#i-folder-plus"/></svg>Carpeta</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="addPaste" title="Pegar desde el portapapeles (Ctrl+V)" aria-label="Pegar desde el portapapeles"><svg class="ic"><use href="icons.svg#i-clipboard"/></svg></button>
+              </div>
             </div>
           </div>
         </div>
 
         <div class="card" id="targetCard">
-          <div class="card-title"><span class="num">2</span><span class="grow">A quién</span><span class="scan-line" id="scanLine"><span class="scan-dot"></span>Buscando…</span></div>
+          <div class="card-title">
+            <span class="num">2</span>
+            <span class="grow">A quién</span>
+            <span class="scan-line" id="scanLine"><span class="scan-dot"></span>Buscando…</span>
+          </div>
 
           <div id="devicesPanel">
             <div class="empty" id="noDevices">
               <div class="radar"><i></i><i></i><i></i><div class="core"><svg class="ic lg"><use href="icons.svg#i-wifi"/></svg></div></div>
               <h3>Buscando equipos…</h3>
-              <p>En el otro computador abre <b>Pásalo</b> y pulsa <b>Recibir</b>. Si está en otra ciudad, activa <b>Enviar por Internet</b> abajo.</p>
+              <p>En el otro computador abre <b>Pásalo</b> y pulsa <b>Recibir</b>. Si está en otra ciudad, activa <b>Por Internet</b> abajo.</p>
             </div>
             <div class="devices" id="deviceList"></div>
             <div class="remote-bar" id="sendRemoteBar"></div>
@@ -100,7 +184,7 @@
               <summary><svg class="ic"><use href="icons.svg#i-link"/></svg>¿No aparece? Conéctalo con su dirección</summary>
               <div class="line">
                 <input class="field mono" id="manualAddr" placeholder="Ej. 192.168.1.25 o 100.x.y.z" inputmode="decimal" autocomplete="off" spellcheck="false">
-                <button class="btn btn-ghost" id="manualGo">Conectar</button>
+                <button type="button" class="btn btn-ghost" id="manualGo">Conectar</button>
               </div>
               <p class="hint">La dirección aparece en la pantalla <b>Recibir</b> del otro equipo.</p>
             </details>
@@ -109,6 +193,7 @@
           <div class="tpanel" id="tpSend" data-state="active" hidden>
             <div class="tp-ic">
               <span class="s s-spin"><svg class="ic spin"><use href="icons.svg#i-loader-circle"/></svg></span>
+              <span class="s s-pause"><svg class="ic"><use href="icons.svg#i-pause"/></svg></span>
               <span class="s s-ok"><svg class="ic"><use href="icons.svg#i-circle-check"/></svg></span>
               <span class="s s-bad"><svg class="ic"><use href="icons.svg#i-triangle-alert"/></svg></span>
               <span class="s s-stop"><svg class="ic"><use href="icons.svg#i-ban"/></svg></span>
@@ -116,14 +201,38 @@
             <h3 id="tpTitle"></h3>
             <p class="sub" id="tpSub"></p>
             <div class="progress" id="tpProg"><div class="bar" id="tpBar"></div></div>
-            <div class="tp-stats"><span class="pct" id="tpPct"></span><span id="tpSpeed"></span></div>
+            <div class="tp-stats">
+              <span class="pct" id="tpPct"></span>
+              <span id="tpSpeed"></span>
+            </div>
+            <div class="spark-box" id="tpSparkWrap" hidden>
+              <svg class="spark" id="tpSpark" viewBox="0 0 240 42" preserveAspectRatio="none" aria-hidden="true"></svg>
+              <div class="spark-meta">
+                <span>Velocidad en vivo</span>
+                <span id="tpPeak"></span>
+              </div>
+            </div>
             <div class="tp-file only-busy" id="tpFile"></div>
+
+            <div class="limit-bar only-live" id="tpLimitBar">
+              <span class="limit-lbl"><svg class="ic"><use href="icons.svg#i-gauge"/></svg>Límite:</span>
+              <div class="seg-mini" id="tpSpeedSeg" role="group" aria-label="Límite de velocidad en vivo">
+                <button type="button" data-speed="0">Máx</button>
+                <button type="button" data-speed="5">5</button>
+                <button type="button" data-speed="10">10</button>
+                <button type="button" data-speed="25">25</button>
+                <button type="button" data-speed="50">50 MB/s</button>
+              </div>
+            </div>
+
             <div class="tp-actions">
-              <button class="btn btn-danger only-busy" id="tpCancel">Cancelar</button>
-              <button class="btn btn-ghost only-end only-fail" id="tpRetry">Reintentar</button>
-              <button class="btn btn-ghost only-end only-fail" id="tpClose">Cerrar</button>
-              <button class="btn btn-ghost only-end only-done" id="tpMore">Enviar a otro equipo</button>
-              <button class="btn btn-primary only-end only-done" id="tpFinish">Terminar</button>
+              <button type="button" class="btn btn-ghost only-busy" id="tpPause"><svg class="ic"><use href="icons.svg#i-pause"/></svg>Pausar</button>
+              <button type="button" class="btn btn-primary only-resume" id="tpResume"><svg class="ic"><use href="icons.svg#i-play"/></svg>Reanudar</button>
+              <button type="button" class="btn btn-danger only-live" id="tpCancel">Cancelar</button>
+              <button type="button" class="btn btn-ghost only-end only-fail" id="tpRetry">Reintentar</button>
+              <button type="button" class="btn btn-ghost only-end only-fail" id="tpClose">Cerrar</button>
+              <button type="button" class="btn btn-ghost only-end only-done" id="tpMore">Enviar a otro equipo</button>
+              <button type="button" class="btn btn-primary only-end only-done" id="tpFinish">Terminar</button>
             </div>
           </div>
         </div>
@@ -133,9 +242,13 @@
     <!-- ================= RECIBIR ================= -->
     <section class="view" id="view-receive" hidden>
       <div class="page-head">
-        <button class="back" data-back aria-label="Volver"><svg class="ic lg"><use href="icons.svg#i-arrow-left"/></svg></button>
-        <div><h1>Recibir</h1><p>Elige dónde se guardan los archivos y espera.</p></div>
+        <button type="button" class="back" data-back aria-label="Volver"><svg class="ic lg"><use href="icons.svg#i-arrow-left"/></svg></button>
+        <div>
+          <h1 tabindex="-1">Recibir</h1>
+          <p>Elige dónde se guardan los archivos y deja esta pantalla abierta.</p>
+        </div>
       </div>
+
       <div class="card rx-active is-recv" id="rxActive" hidden>
         <span class="fi down"><svg class="ic"><use href="icons.svg#i-arrow-down-to-line"/></svg></span>
         <div class="grow">
@@ -143,8 +256,10 @@
           <div class="progress"><div class="bar" id="raBar"></div></div>
           <div class="l2"><span id="raFile"></span><span id="raSpeed"></span></div>
         </div>
-        <button class="btn btn-danger btn-sm" id="raCancel">Cancelar</button>
+        <svg class="spark spark-sm" id="raSpark" viewBox="0 0 120 32" preserveAspectRatio="none" aria-hidden="true" hidden></svg>
+        <button type="button" class="btn btn-danger btn-sm" id="raCancel">Cancelar</button>
       </div>
+
       <div class="rx-grid">
         <div class="card rx-status" id="rxStatus">
           <div class="radar coral" id="rxRadar"><i></i><i></i><i></i><div class="core"><svg class="ic lg"><use href="icons.svg#i-arrow-down-to-line"/></svg></div></div>
@@ -153,7 +268,7 @@
           <div class="ips" id="rxIps"></div>
           <div class="remote-bar" id="rxRemoteBar" style="width:100%"></div>
           <div class="rx-actions">
-            <button class="btn btn-ghost" id="rxToggle">Dejar de recibir</button>
+            <button type="button" class="btn btn-ghost" id="rxToggle">Dejar de recibir</button>
           </div>
         </div>
 
@@ -161,13 +276,27 @@
           <div class="card-title"><span class="grow">Guardar en</span></div>
           <div class="dest-path">
             <span class="fi"><svg class="ic"><use href="icons.svg#i-folder-open"/></svg></span>
-            <div class="grow"><div class="lbl">Carpeta de destino</div><div class="p" id="destPath"></div><div class="dest-free" id="destFree" hidden></div></div>
-            <button class="btn btn-ghost btn-sm" id="destPick">Cambiar…</button>
+            <div class="grow">
+              <div class="lbl">Carpeta de destino</div>
+              <div class="p" id="destPath"></div>
+              <div class="dest-free" id="destFree" hidden>
+                <svg class="ic"><use href="icons.svg#i-hard-drive"/></svg>
+                <span id="destFreeText"></span>
+              </div>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" id="destPick">Cambiar…</button>
           </div>
           <div class="chips" id="destChips" role="group" aria-label="Carpetas rápidas"></div>
           <div class="switch-row">
-            <div class="grow"><b>Preguntarme antes de recibir</b><span>Verás quién envía y cuántos archivos, y tú decides.</span></div>
-            <label class="switch"><input type="checkbox" id="askConfirm" aria-label="Preguntarme antes de recibir"><span class="track"></span><span class="thumb"></span></label>
+            <div class="grow">
+              <b>Preguntarme antes de recibir</b>
+              <span>Verás quién envía y cuántos archivos, y tú decides.</span>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="askConfirm" aria-label="Preguntarme antes de recibir">
+              <span class="track"></span>
+              <span class="thumb"></span>
+            </label>
           </div>
         </div>
       </div>
@@ -176,6 +305,15 @@
       <ul class="list card is-recv" id="rxList"></ul>
     </section>
   </main>
+</div>
+
+<!-- ================= OVERLAY ARRASTRAR ARCHIVOS ================= -->
+<div class="drop-overlay" id="dropOverlay" hidden>
+  <div class="drop-box">
+    <div class="drop-ic"><svg class="ic xl"><use href="icons.svg#i-upload"/></svg></div>
+    <h2>Suelta tus archivos aquí</h2>
+    <p>Se agregarán automáticamente a la lista de envío.<br>Para carpetas o archivos de más de 100 MB usa <b>Ctrl+C</b> y <b>Ctrl+V</b>.</p>
+  </div>
 </div>
 
 <!-- ================= SOLICITUD ENTRANTE ================= -->
@@ -187,10 +325,14 @@
       <p class="sub" id="inSub"></p>
     </div>
     <div class="names" id="inNames"></div>
-    <div class="where"><svg class="ic"><use href="icons.svg#i-folder-open"/></svg>Se guardarán en <b id="inDest"></b><button id="inChange">Cambiar</button></div>
+    <div class="where">
+      <svg class="ic"><use href="icons.svg#i-folder-open"/></svg>
+      Se guardarán en <b id="inDest"></b>
+      <button type="button" id="inChange">Cambiar</button>
+    </div>
     <div class="btns">
-      <button class="btn btn-ghost" id="inNo">Rechazar</button>
-      <button class="btn btn-coral" id="inYes"><svg class="ic"><use href="icons.svg#i-check"/></svg>Aceptar</button>
+      <button type="button" class="btn btn-ghost" id="inNo">Rechazar</button>
+      <button type="button" class="btn btn-coral" id="inYes"><svg class="ic"><use href="icons.svg#i-check"/></svg>Aceptar</button>
     </div>
     <p class="more" id="inMore" hidden></p>
   </div>
@@ -199,53 +341,94 @@
 <!-- ================= AJUSTES ================= -->
 <div class="overlay" id="ovSettings" hidden>
   <div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="setTitle">
-    <div class="set-h"><h2 id="setTitle">Ajustes</h2><button class="icon-btn" id="setClose" aria-label="Cerrar"><svg class="ic lg"><use href="icons.svg#i-x"/></svg></button></div>
+    <div class="set-h">
+      <h2 id="setTitle">Ajustes</h2>
+      <button type="button" class="icon-btn" id="setClose" aria-label="Cerrar"><svg class="ic lg"><use href="icons.svg#i-x"/></svg></button>
+    </div>
 
     <div class="set-sec">
       <h3>Este equipo</h3>
       <div class="line">
         <input class="field" id="setName" maxlength="40" placeholder="Nombre del equipo" autocomplete="off" spellcheck="false">
-        <button class="btn btn-ghost" id="setNameSave">Guardar</button>
+        <button type="button" class="btn btn-ghost" id="setNameSave">Guardar</button>
       </div>
       <p class="hint">Así te verán los otros computadores en la lista.</p>
+    </div>
+
+    <div class="set-sec">
+      <h3>Apariencia y avisos</h3>
+      <div class="pref-row">
+        <div class="grow">
+          <b>Tema de la interfaz</b>
+          <span>Cambia entre claro, oscuro o sigue el de Windows.</span>
+        </div>
+        <div class="seg-control" id="themeSeg" role="group" aria-label="Tema de la interfaz">
+          <button type="button" data-theme-val="auto">Sistema</button>
+          <button type="button" data-theme-val="light">Claro</button>
+          <button type="button" data-theme-val="dark">Oscuro</button>
+        </div>
+      </div>
+      <div class="switch-row compact">
+        <div class="grow">
+          <b>Sonido al terminar o recibir</b>
+          <span>Un aviso suave cuando termina un envío o llega una solicitud.</span>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="soundToggle" aria-label="Sonido al terminar o recibir">
+          <span class="track"></span>
+          <span class="thumb"></span>
+        </label>
+      </div>
+    </div>
+
+    <div class="set-sec">
+      <h3>Velocidad de envío</h3>
+      <p class="muted">Si vas a pasar varios TB durante horas, limita la velocidad para no saturar el Wi-Fi de la casa. Se aplica en vivo sin reiniciar el envío.</p>
+      <div class="seg-control wide" id="speedSeg" role="group" aria-label="Límite de velocidad de envío" style="margin-top:12px">
+        <button type="button" data-speed="0">Sin límite</button>
+        <button type="button" data-speed="5">5 MB/s</button>
+        <button type="button" data-speed="10">10 MB/s</button>
+        <button type="button" data-speed="25">25 MB/s</button>
+        <button type="button" data-speed="50">50 MB/s</button>
+      </div>
     </div>
 
     <div class="set-sec" id="setRemote">
       <h3>Por Internet (otra ciudad / otro Wi-Fi)</h3>
       <p class="muted">Conecta computadores lejanos directamente (con Tailscale integrado dentro de Pásalo, sin instalar nada aparte). Soporta archivos de más de 2 TB con reanudación automática.</p>
       <div id="remOff" style="margin-top:12px">
-        <button class="btn btn-primary" id="remEnable"><svg class="ic"><use href="icons.svg#i-wifi"/></svg>Activar conexión por Internet</button>
+        <button type="button" class="btn btn-primary" id="remEnable"><svg class="ic"><use href="icons.svg#i-globe"/></svg>Activar conexión por Internet</button>
       </div>
       <div id="remStarting" hidden style="margin-top:12px">
         <div class="line" style="align-items:center">
           <svg class="ic spin"><use href="icons.svg#i-loader-circle"/></svg>
           <span class="grow">Iniciando conexión segura…</span>
-          <button class="btn btn-ghost btn-sm" id="remCancelStart">Cancelar</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="remCancelStart">Cancelar</button>
         </div>
       </div>
       <div id="remLogin" class="warn-box" hidden>
         <b>Solo falta iniciar sesión (una sola vez).</b>
         <p style="margin:6px 0 0">Usa la misma cuenta gratuita de Tailscale (Google, Microsoft, Apple o GitHub) en los dos computadores para que se encuentren solos desde cualquier ciudad.</p>
         <div class="line" style="margin-top:12px;flex-wrap:wrap">
-          <button class="btn btn-primary btn-sm" id="remOpenAuth"><svg class="ic"><use href="icons.svg#i-external-link"/></svg>Abrir inicio de sesión</button>
-          <button class="btn btn-ghost btn-sm" id="remCopyAuth"><svg class="ic"><use href="icons.svg#i-copy"/></svg>Copiar enlace</button>
-          <button class="btn btn-quiet btn-sm" id="remCancelLogin">Desactivar</button>
+          <button type="button" class="btn btn-primary btn-sm" id="remOpenAuth"><svg class="ic"><use href="icons.svg#i-external-link"/></svg>Abrir inicio de sesión</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="remCopyAuth"><svg class="ic"><use href="icons.svg#i-copy"/></svg>Copiar enlace</button>
+          <button type="button" class="btn btn-quiet btn-sm" id="remCancelLogin">Desactivar</button>
         </div>
       </div>
       <div id="remConnected" hidden style="margin-top:12px">
         <div class="ok-line"><svg class="ic"><use href="icons.svg#i-circle-check"/></svg>Conectado por Internet</div>
         <p class="hint" id="remInfo"></p>
         <div class="line" style="margin-top:12px;flex-wrap:wrap">
-          <button class="btn btn-ghost btn-sm" id="remCopyIp"><svg class="ic"><use href="icons.svg#i-copy"/></svg>Copiar dirección remota</button>
-          <button class="btn btn-ghost btn-sm" id="remDisable">Desconectar</button>
-          <button class="btn btn-danger btn-sm" id="remLogout">Cambiar cuenta</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="remCopyIp"><svg class="ic"><use href="icons.svg#i-copy"/></svg>Copiar dirección remota</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="remDisable">Desconectar</button>
+          <button type="button" class="btn btn-danger btn-sm" id="remLogout">Cambiar cuenta</button>
         </div>
       </div>
       <div id="remError" hidden>
         <pre class="err-box" id="remErrMsg"></pre>
         <div class="line" style="margin-top:10px">
-          <button class="btn btn-primary btn-sm" id="remRetry">Reintentar</button>
-          <button class="btn btn-ghost btn-sm" id="remDisableErr">Desactivar</button>
+          <button type="button" class="btn btn-primary btn-sm" id="remRetry">Reintentar</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="remDisableErr">Desactivar</button>
         </div>
       </div>
     </div>
@@ -254,7 +437,7 @@
       <h3>En este Windows</h3>
       <div id="setNotInstalled">
         <p class="muted">Agrega Pásalo al clic derecho, a <i>Enviar a</i> y al menú Inicio (desde ahí lo puedes anclar a la barra de tareas). No pide permisos de administrador.</p>
-        <div class="line" style="margin-top:12px"><button class="btn btn-primary" id="setInstall"><svg class="ic"><use href="icons.svg#i-shield-check"/></svg>Instalar en este equipo</button></div>
+        <div class="line" style="margin-top:12px"><button type="button" class="btn btn-primary" id="setInstall"><svg class="ic"><use href="icons.svg#i-shield-check"/></svg>Instalar en este equipo</button></div>
       </div>
       <div id="setInstalled" hidden>
         <div class="ok-line"><svg class="ic"><use href="icons.svg#i-circle-check"/></svg>Instalado</div>
@@ -262,19 +445,19 @@
           <li>Clic derecho en un archivo → <b>Enviar con Pásalo</b>. En Windows 11: <b>Mostrar más opciones</b> primero. Con muchos archivos usa <b>Enviar a → Pásalo</b>.</li>
           <li>Para anclarlo: busca <b>Pásalo</b> en Inicio → clic derecho → <b>Anclar a la barra de tareas</b>.</li>
         </ol>
-        <div class="line" style="margin-top:14px"><button class="btn btn-danger btn-sm" id="setUninstall">Quitar del clic derecho y del menú Inicio</button></div>
+        <div class="line" style="margin-top:14px"><button type="button" class="btn btn-danger btn-sm" id="setUninstall">Quitar del clic derecho y del menú Inicio</button></div>
       </div>
 
       <div class="share-box" id="shareBox" hidden>
         <h4><svg class="ic"><use href="icons.svg#i-send"/></svg>Botón «Compartir» de Windows</h4>
         <p class="muted">Hace que Pásalo salga en la lista de <i>Compartir</i>, junto a WhatsApp, Outlook y Teams.</p>
         <div id="shareOff">
-          <div class="line" style="margin-top:12px"><button class="btn btn-primary" id="shareInstall">Activar en Compartir</button></div>
+          <div class="line" style="margin-top:12px"><button type="button" class="btn btn-primary" id="shareInstall">Activar en Compartir</button></div>
         </div>
         <div id="shareOn" hidden>
           <div class="ok-line" style="margin-top:12px"><svg class="ic"><use href="icons.svg#i-circle-check"/></svg>Activado</div>
           <p class="hint">Prueba: clic derecho en un archivo → <b>Compartir</b> (Windows 11: el icono de Compartir del menú) → <b>Pásalo</b>.</p>
-          <div class="line" style="margin-top:12px"><button class="btn btn-danger btn-sm" id="shareRemove">Quitar de Compartir</button></div>
+          <div class="line" style="margin-top:12px"><button type="button" class="btn btn-danger btn-sm" id="shareRemove">Quitar de Compartir</button></div>
         </div>
         <div class="warn-box" id="shareDev" hidden>
           <b>Falta un paso en Windows: activar el Modo de programador.</b>
@@ -284,8 +467,8 @@
             <li>Vuelve aquí y pulsa <b>Ya lo activé</b>.</li>
           </ol>
           <div class="line" style="margin-top:10px">
-            <button class="btn btn-ghost btn-sm" id="shareDevOpen">Abrir ajustes de Windows</button>
-            <button class="btn btn-primary btn-sm" id="shareDevRetry">Ya lo activé</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="shareDevOpen">Abrir ajustes de Windows</button>
+            <button type="button" class="btn btn-primary btn-sm" id="shareDevRetry">Ya lo activé</button>
           </div>
         </div>
         <pre class="err-box" id="shareMsg" hidden></pre>
@@ -295,6 +478,9 @@
     <div class="set-sec">
       <h3>Acerca de</h3>
       <div class="about" id="setAbout"></div>
+      <div class="line" style="margin-top:12px">
+        <button type="button" class="btn btn-ghost btn-sm" id="openDataDir"><svg class="ic"><use href="icons.svg#i-folder-open"/></svg>Abrir carpeta de datos</button>
+      </div>
     </div>
   </div>
 </div>

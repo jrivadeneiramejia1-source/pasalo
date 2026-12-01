@@ -1,5 +1,5 @@
 "use strict";
-/* Pásalo — interfaz. Habla con el programa por /api (solo en este equipo). */
+/* Pásalo v2.1 — interfaz. Habla con el programa por /api (solo en este equipo). */
 
 const TOKEN = document.querySelector('meta[name="pasalo-token"]').content;
 const $ = (s, r = document) => r.querySelector(s);
@@ -12,7 +12,10 @@ let lastOpenSeq = 0;
 let firstState = true;
 const dismissed = new Set(); // envíos que la persona ya cerró
 const sentTo = {}; // id de transferencia -> id de equipo
+const prevTransferState = new Map(); // para avisos sonoros al terminar
 let shownIncoming = "";
+let fileQuery = "";
+let dragDepth = 0;
 
 /* ------------------------------------------------------------ utilidades */
 const nf = new Intl.NumberFormat("es-CO", { maximumFractionDigits: 1 });
@@ -39,14 +42,15 @@ function ago(ms) {
   return new Date(ms).toLocaleDateString("es-CO");
 }
 const plural = (n, a, b) => n + " " + (n === 1 ? a : b);
-const setText = (el, t) => { if (el.textContent !== t) el.textContent = t; };
-const setHidden = (el, h) => { if (el.hidden !== h) el.hidden = h; };
-const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const setText = (el, t) => { if (el && el.textContent !== t) el.textContent = t; };
+const setHidden = (el, h) => { if (el && el.hidden !== h) el.hidden = h; };
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const baseName = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
 const same = (a, b) => a.toLowerCase().replace(/[\\/]+$/, "") === b.toLowerCase().replace(/[\\/]+$/, "");
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch { /* sin almacenamiento */ } },
+  del(k) { try { localStorage.removeItem(k); } catch { /* sin almacenamiento */ } },
 };
 
 const TYPES = {
@@ -64,6 +68,68 @@ function fileKind(name, isDir) {
   const ext = (name.split(".").pop() || "").toLowerCase();
   for (const k in TYPES) if (TYPES[k].includes(ext)) return k;
   return "other";
+}
+
+/* ------------------------------------------------------------ tema (claro / oscuro / sistema) */
+const mqDark = window.matchMedia("(prefers-color-scheme: dark)");
+function getThemePref() {
+  const v = store.get("pasalo.theme");
+  return (v === "light" || v === "dark") ? v : "auto";
+}
+function isDarkEffective() {
+  const p = getThemePref();
+  return p === "dark" || (p === "auto" && mqDark.matches);
+}
+function applyTheme(pref) {
+  if (pref === "light" || pref === "dark") {
+    document.documentElement.dataset.theme = pref;
+    store.set("pasalo.theme", pref);
+  } else {
+    delete document.documentElement.dataset.theme;
+    store.del("pasalo.theme");
+  }
+  syncThemeControls();
+}
+function syncThemeControls() {
+  const pref = getThemePref();
+  const dark = isDarkEffective();
+  const iconEl = $("#themeIcon");
+  if (iconEl) iconEl.innerHTML = `<use href="icons.svg#i-${dark ? "sun" : "moon"}"/>`;
+  const btn = $("#btnTheme");
+  if (btn) {
+    const label = pref === "auto" ? "Tema: Sistema (clic para cambiar)" : pref === "dark" ? "Tema: Oscuro (clic para cambiar)" : "Tema: Claro (clic para cambiar)";
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+  }
+  $$("#themeSeg button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.themeVal === pref)));
+}
+mqDark.addEventListener("change", syncThemeControls);
+
+/* ------------------------------------------------------------ sonido sutil (Web Audio API) */
+let audioCtx = null;
+function playChime(kind) {
+  if (!st || st.muteSound) return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!audioCtx) audioCtx = new AC();
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    const now = audioCtx.currentTime;
+    const notes = kind === "incoming" ? [587.33, 783.99] : [523.25, 659.25, 783.99];
+    notes.forEach((freq, idx) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + idx * 0.085);
+      gain.gain.setValueAtTime(0.0001, now + idx * 0.085);
+      gain.gain.exponentialRampToValueAtTime(0.06, now + idx * 0.085 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.085 + 0.28);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now + idx * 0.085);
+      osc.stop(now + idx * 0.085 + 0.3);
+    });
+  } catch { /* sin audio */ }
 }
 
 /* ------------------------------------------------------------ comunicación */
@@ -89,11 +155,23 @@ function connect() {
     clearTimeout(offlineTimer); offlineTimer = null;
     setHidden($("#offline"), true);
     st = JSON.parse(e.data);
+    checkCompletionChimes();
     render();
   };
   es.onerror = () => {
     if (!offlineTimer) offlineTimer = setTimeout(() => setHidden($("#offline"), false), 4000);
   };
+}
+
+function checkCompletionChimes() {
+  if (!st) return;
+  for (const t of st.transfers) {
+    const prev = prevTransferState.get(t.id);
+    if (!firstState && prev && prev !== "done" && t.status === "done") {
+      playChime("done");
+    }
+    prevTransferState.set(t.id, t.status);
+  }
 }
 
 /* ------------------------------------------------------------ avisos */
@@ -105,7 +183,7 @@ function toast(msg, kind = "info", ms = 4200) {
   s.textContent = msg;
   t.append(s);
   $("#toasts").append(t);
-  setTimeout(() => { t.classList.add("out"); setTimeout(() => t.remove(), 260); }, ms);
+  setTimeout(() => { t.classList.add("out"); setTimeout(() => t.remove(), 220); }, ms);
   while ($("#toasts").children.length > 3) $("#toasts").firstChild.remove();
 }
 
@@ -127,27 +205,72 @@ function reconcile(container, items, keyFn, make, update) {
   for (const [k, el] of map) if (!seen.has(k)) { el.remove(); map.delete(k); }
 }
 
-/* ------------------------------------------------------------ navegación */
-function go(v) {
+/* ------------------------------------------------------------ sparkline SVG */
+function renderSparkline(svg, samples, tone = "blue") {
+  if (!svg) return;
+  if (!samples || samples.length < 2) {
+    svg.innerHTML = "";
+    return;
+  }
+  const vb = (svg.getAttribute("viewBox") || "0 0 240 42").split(" ").map(Number);
+  const W = vb[2] || 240, H = vb[3] || 42;
+  const max = Math.max(...samples, 1);
+  const padY = 4;
+  const step = W / Math.max(samples.length - 1, 1);
+  const pts = samples.map((v, i) => {
+    const x = +(i * step).toFixed(1);
+    const y = +(H - padY - (v / max) * (H - padY * 2)).toFixed(1);
+    return [x, y];
+  });
+  const line = pts.map(([x, y], i) => (i === 0 ? `M${x},${y}` : `L${x},${y}`)).join(" ");
+  const area = `${line} L${W},${H} L0,${H} Z`;
+  const stroke = tone === "coral" ? "var(--coral)" : "var(--blue)";
+  const last = pts[pts.length - 1];
+  svg.innerHTML =
+    `<path d="${area}" fill="${stroke}" opacity="0.14"/>` +
+    `<path d="${line}" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>` +
+    `<circle cx="${last[0]}" cy="${last[1]}" r="3" fill="${stroke}"/>`;
+}
+
+/* ------------------------------------------------------------ navegación fluida */
+const prefersReducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+function go(v, opts = {}) {
   if (v === view) return;
   if (view === "send") act("scan", { on: false });
   if (view === "receive") act("receive", { on: false });
   view = v;
   if (v === "send") act("scan", { on: true });
   if (v === "receive") act("receive", { on: true });
-  showView();
-  render();
+  const apply = () => {
+    showView(true);
+    render();
+  };
+  if (!opts.instant && typeof document.startViewTransition === "function" && !prefersReducedMotion()) {
+    document.startViewTransition(apply);
+  } else {
+    apply();
+  }
 }
-function showView() {
+function showView(moveFocus = false) {
   for (const v of ["home", "send", "receive"]) {
     const el = $("#view-" + v);
     const on = v === view;
     if (el.hidden === on) {
       el.hidden = !on;
-      if (on) { el.style.animation = "none"; void el.offsetWidth; el.style.animation = ""; }
+      if (on && typeof document.startViewTransition !== "function") {
+        el.style.animation = "none"; void el.offsetWidth; el.style.animation = "";
+      }
     }
   }
+  $$(".seg-nav .seg-btn").forEach((b) => {
+    if (b.dataset.nav === view) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
   window.scrollTo(0, 0);
+  if (moveFocus) {
+    const h = $(`#view-${view} h1`);
+    if (h) h.focus({ preventScroll: true });
+  }
 }
 
 /* ------------------------------------------------------------ pintar */
@@ -156,13 +279,13 @@ function render() {
   if (firstState) {
     firstState = false;
     lastOpenSeq = st.openSeq;
-    if (st.openSeq > 0 && st.openMode === "send") { view = "home"; go("send"); }
-    else showView();
+    if (st.openSeq > 0 && st.openMode === "send") { view = "home"; go("send", { instant: true }); }
+    else showView(false);
   } else if (st.openSeq > lastOpenSeq) {
     lastOpenSeq = st.openSeq;
     if (st.openMode === "send") {
       for (const t of st.transfers) {
-        if (t.dir === "send" && !isBusyStatus(t.status)) dismissed.add(t.id);
+        if (t.dir === "send" && !isBusyStatus(t.status) && t.status !== "paused") dismissed.add(t.id);
       }
       go("send");
     }
@@ -180,6 +303,26 @@ function renderTop() {
   const ip = st.device.ips[0] || "";
   setText($("#meIp"), ip);
   setHidden($("#meIp"), !ip);
+
+  // Badges de navegación
+  const selLen = st.selection.length;
+  setHidden($("#navSendCount"), selLen === 0);
+  if (selLen > 0) setText($("#navSendCount"), String(selLen));
+  setHidden($("#navRecvDot"), !st.receiving);
+
+  // Estado de conexión por Internet en barra superior
+  const r = st.remote || { state: "off" };
+  const pill = $("#netPill");
+  pill.className = "net-pill" +
+    (r.state === "connected" ? " is-ok" : r.state === "needs_login" ? " is-warn" : r.state === "starting" ? " is-busy" : "");
+  const label = r.state === "connected"
+    ? "Por Internet"
+    : r.state === "needs_login"
+      ? "Iniciar sesión"
+      : r.state === "starting"
+        ? "Conectando…"
+        : "Red local";
+  setText($("#netPillText"), label);
 }
 
 /* ---- transferencias (filas compartidas) ---- */
@@ -190,8 +333,9 @@ function makeTransferRow() {
     <span class="fi">${ic("arrow-up-right")}</span>
     <div class="grow"><div class="name"></div><div class="meta"></div></div>
     <span class="pill"></span>
-    <button class="btn btn-ghost btn-sm act-open" hidden>${ic("folder-open")}Abrir carpeta</button>
-    <button class="x-btn act-rm" aria-label="Quitar de la lista" title="Quitar de la lista" hidden>${ic("x")}</button>
+    <button type="button" class="btn btn-primary btn-sm act-resume" hidden>${ic("play")}Reanudar</button>
+    <button type="button" class="btn btn-ghost btn-sm act-open" hidden>${ic("folder-open")}Abrir carpeta</button>
+    <button type="button" class="x-btn act-rm" aria-label="Quitar de la lista" title="Quitar de la lista" hidden>${ic("x")}</button>
     <div class="prog"><div class="progress"><div class="bar"></div></div><div class="line"><span class="l"></span><span class="r"></span></div></div>`;
   return li;
 }
@@ -217,29 +361,31 @@ function renderRemoteBar(el, mode) {
   el.className = "remote-bar" + (r.state === "connected" ? " is-ok" : r.state === "needs_login" ? " is-warn" : "");
   if (r.state === "off") {
     el.innerHTML = `<div class="grow"><b>¿El otro equipo está en otro Wi-Fi o ciudad?</b><span>Activa la conexión por Internet (integrada, sin instalar nada).</span></div>
-      <button class="btn btn-ghost btn-sm" data-rem="enable">${ic("wifi")}Activar por Internet</button>`;
+      <button type="button" class="btn btn-ghost btn-sm" data-rem="enable">${ic("globe")}Activar por Internet</button>`;
   } else if (r.state === "starting") {
     el.innerHTML = `${ic("loader-circle", "spin")}<div class="grow"><b>Conectando por Internet…</b><span>Preparando túnel cifrado directo.</span></div>
-      <button class="btn btn-quiet btn-sm" data-rem="disable">Cancelar</button>`;
+      <button type="button" class="btn btn-quiet btn-sm" data-rem="disable">Cancelar</button>`;
   } else if (r.state === "needs_login") {
     el.innerHTML = `<div class="grow"><b>Inicia sesión una vez para conectar por Internet</b><span>Usa la misma cuenta gratuita en ambos computadores.</span></div>
-      <button class="btn btn-primary btn-sm" data-rem="open-auth">${ic("external-link")}Iniciar sesión</button>`;
+      <button type="button" class="btn btn-primary btn-sm" data-rem="open-auth">${ic("external-link")}Iniciar sesión</button>`;
   } else if (r.state === "connected") {
     const info = mode === "recv"
       ? `Dirección remota: <span class="mono">${esc(r.ip || "")}</span>${r.account ? " · " + esc(r.account) : ""}`
       : `Buscando también tus equipos remotos${r.account ? " (" + esc(r.account) + ")" : ""}`;
     el.innerHTML = `<div class="grow"><b>Conectado por Internet</b><span>${info}</span></div>` +
-      (mode === "recv" && r.ip ? `<button class="btn btn-ghost btn-sm" data-copy="${esc(r.ip)}">${ic("copy")}Copiar IP</button>` : `<button class="btn btn-quiet btn-sm" data-open-settings>Ajustes</button>`);
+      (mode === "recv" && r.ip ? `<button type="button" class="btn btn-ghost btn-sm" data-copy="${esc(r.ip)}">${ic("copy")}Copiar IP</button>` : `<button type="button" class="btn btn-quiet btn-sm" data-open-settings>Ajustes</button>`);
   } else {
     el.innerHTML = `<div class="grow"><b>No se pudo conectar por Internet</b><span>${esc(r.error || "Intenta de nuevo.")}</span></div>
-      <button class="btn btn-ghost btn-sm" data-rem="enable">Reintentar</button>`;
+      <button type="button" class="btn btn-ghost btn-sm" data-rem="enable">Reintentar</button>`;
   }
 }
 
 function updateTransferRow(li, t) {
   const send = t.dir === "send";
   const busy = isBusyStatus(t.status);
+  const paused = t.status === "paused";
   li.classList.toggle("busy", busy);
+  li.classList.toggle("paused", paused);
   li.classList.toggle("is-recv", !send);
   li.dataset.id = t.id;
   const fi = $(".fi", li);
@@ -247,14 +393,30 @@ function updateTransferRow(li, t) {
   if (fi.dataset.dir !== t.dir) { fi.dataset.dir = t.dir; fi.innerHTML = ic(send ? "arrow-up-right" : "arrow-down-to-line"); }
   const peer = t.peer || "otro equipo";
   const titles = {
-    send: { preparing: "Preparando envío a " + peer, waiting: "Esperando a " + peer, active: "Enviando a " + peer, reconnecting: "Reconectando con " + peer, done: "Enviado a " + peer, error: "No se pudo enviar a " + peer, rejected: peer + " rechazó el envío", canceled: "Envío a " + peer + " cancelado" },
-    recv: { active: "Recibiendo de " + peer, done: "Recibido de " + peer, error: "No se pudo recibir de " + peer, canceled: "Recepción de " + peer + " cancelada" },
+    send: {
+      preparing: "Preparando envío a " + peer,
+      waiting: "Esperando a " + peer,
+      active: "Enviando a " + peer,
+      reconnecting: "Reconectando con " + peer,
+      paused: "Envío a " + peer + " en pausa",
+      done: "Enviado a " + peer,
+      error: "No se pudo enviar a " + peer,
+      rejected: peer + " rechazó el envío",
+      canceled: "Envío a " + peer + " cancelado",
+    },
+    recv: {
+      active: "Recibiendo de " + peer,
+      done: "Recibido de " + peer,
+      error: "No se pudo recibir de " + peer,
+      canceled: "Recepción de " + peer + " cancelada",
+    },
   };
   setText($(".name", li), (titles[send ? "send" : "recv"][t.status]) || peer);
 
   let meta;
   if (t.status === "active" && t.current) meta = t.current;
   else if (t.status === "reconnecting") meta = t.err || "Progreso guardado; reconectando…";
+  else if (t.status === "paused") meta = t.err || "En pausa · puedes reanudar donde quedó";
   else if (t.status === "waiting") meta = "Esperando que acepten en el otro equipo";
   else if ((t.status === "error" || t.status === "canceled" || t.status === "rejected") && t.err) meta = t.err;
   else meta = [t.files ? plural(t.files, "archivo", "archivos") : "", t.total ? fmtBytes(t.total) : "", ago(t.ended || t.started)].filter(Boolean).join(" · ");
@@ -263,34 +425,62 @@ function updateTransferRow(li, t) {
   const pill = $(".pill", li);
   const pct = t.total ? Math.min(100, Math.floor((t.done / t.total) * 100)) : 0;
   const P = {
-    preparing: ["busy", "Preparando"], waiting: ["busy", "Esperando"], active: ["busy", pct + "%"], reconnecting: ["warn", "Reconectando"],
-    done: ["ok", "Listo"], error: ["bad", "Falló"], rejected: ["bad", "Rechazado"], canceled: ["warn", "Cancelado"],
+    preparing: ["busy", "Preparando"],
+    waiting: ["busy", "Esperando"],
+    active: ["busy", pct + "%"],
+    reconnecting: ["warn", "Reconectando"],
+    paused: ["warn", `Pausa · ${pct}%`],
+    done: ["ok", "Listo"],
+    error: ["bad", "Falló"],
+    rejected: ["bad", "Rechazado"],
+    canceled: ["warn", "Cancelado"],
   }[t.status] || ["busy", t.status];
   pill.className = "pill " + P[0];
   setText(pill, P[1]);
 
+  setHidden($(".act-resume", li), !(send && t.canResume));
   setHidden($(".act-open", li), !(t.dir === "recv" && t.status === "done" && t.canReveal));
   setHidden($(".act-rm", li), busy);
-  if (busy) {
-    const indet = (t.status !== "active" && t.status !== "reconnecting") || !t.total;
+  if (busy || paused) {
+    const indet = (t.status !== "active" && t.status !== "reconnecting" && !paused) || !t.total;
     $(".progress", li).classList.toggle("indet", indet);
     $(".bar", li).style.transform = indet ? "" : `scaleX(${t.done / t.total})`;
-    setText($(".l", li), (t.status === "active" || t.status === "reconnecting") ? `${fmtBytes(t.done)} de ${fmtBytes(t.total)}` : "");
-    setText($(".r", li), t.status === "active" && t.speed > 0 ? `${fmtBytes(t.speed)}/s · faltan ${fmtEta(t.eta)}` : "");
+    setText($(".l", li), (t.status === "active" || t.status === "reconnecting" || paused) ? `${fmtBytes(t.done)} de ${fmtBytes(t.total)}` : "");
+    setText($(".r", li), t.status === "active" && t.speed > 0 ? `${fmtBytes(t.speed)}/s · faltan ${fmtEta(t.eta)}` : paused ? "Progreso guardado" : "");
   }
 }
 function bindTransferList(list) {
-  list.addEventListener("click", (e) => {
+  list.addEventListener("click", async (e) => {
     const li = e.target.closest(".tr");
     if (!li) return;
     const id = li.dataset.id;
-    if (e.target.closest(".act-open")) act("reveal", { id });
-    else if (e.target.closest(".act-rm")) act("transfer/remove", { id });
+    if (e.target.closest(".act-resume")) {
+      dismissed.delete(id);
+      const r = await act("transfer/resume", { id });
+      if (r) go("send");
+    } else if (e.target.closest(".act-open")) {
+      act("reveal", { id });
+    } else if (e.target.closest(".act-rm")) {
+      act("transfer/remove", { id });
+    }
   });
 }
 
 /* ---- inicio ---- */
 function renderHome() {
+  setText($("#homeDevName"), st.device.name);
+  setText($("#homeLocalIp"), st.device.ips[0] || "Sin Wi-Fi");
+
+  const r = st.remote || { state: "off" };
+  const rb = $("#homeRemoteBtn");
+  rb.className = "ns-item ns-btn" + (r.state === "connected" ? " is-ok" : r.state === "needs_login" ? " is-warn" : "");
+  setText($("#homeRemoteVal"),
+    r.state === "connected" ? (r.ip || "Conectado") :
+    r.state === "needs_login" ? "Iniciar sesión" :
+    r.state === "starting" ? "Conectando…" : "Activar"
+  );
+  setText($("#homeRecvBadge"), st.receiving ? "Recibiendo ahora" : "Listo al abrir");
+
   const list = $("#recentList");
   const items = st.transfers;
   setHidden($("#recentHead"), items.length === 0);
@@ -306,7 +496,7 @@ function makeFileRow() {
   const li = document.createElement("li");
   li.className = "row";
   li.innerHTML = `<span class="fi"></span><div class="grow"><div class="name"></div><div class="meta"></div></div>
-    <button class="x-btn" aria-label="Quitar" title="Quitar">${ic("x")}</button>`;
+    <button type="button" class="x-btn" aria-label="Quitar" title="Quitar">${ic("x")}</button>`;
   return li;
 }
 function updateFileRow(li, it) {
@@ -325,6 +515,7 @@ function updateFileRow(li, it) {
 }
 function makeDevice(d) {
   const b = document.createElement("button");
+  b.type = "button";
   b.className = "device";
   b.innerHTML = `<span class="fi">${ic("laptop")}</span><div class="grow" style="flex:1;min-width:0"><div class="name" style="font-weight:700"></div><div class="meta mono faint"></div></div>
     <span class="go">Enviar ${ic("arrow-right")}</span>`;
@@ -357,11 +548,28 @@ async function sendTo(deviceId) {
 function currentSend() {
   return st.transfers.find((t) => t.dir === "send" && !dismissed.has(t.id));
 }
+function syncSpeedButtons() {
+  const cur = String(st?.maxSpeedMBps || 0);
+  $$("#tpSpeedSeg button, #speedSeg button").forEach((b) => {
+    b.setAttribute("aria-pressed", String(b.dataset.speed === cur));
+  });
+}
 function renderSend() {
   const sel = st.selection;
   setHidden($("#sendEmpty"), sel.length > 0);
   setHidden($("#sendFilled"), sel.length === 0);
-  reconcile($("#sendItems"), sel, (i) => i.id, makeFileRow, updateFileRow);
+
+  const showFilter = sel.length > 5;
+  setHidden($("#fileFilterWrap"), !showFilter);
+  if (!showFilter && fileQuery) {
+    fileQuery = "";
+    $("#fileFilter").value = "";
+  }
+  const q = fileQuery.trim().toLowerCase();
+  const visible = q ? sel.filter((i) => i.name.toLowerCase().includes(q)) : sel;
+  setText($("#fileFilterCount"), q ? `${visible.length} / ${sel.length}` : "");
+  reconcile($("#sendItems"), visible, (i) => i.id, makeFileRow, updateFileRow);
+
   const total = sel.reduce((a, b) => a + b.size, 0);
   const busyCalc = sel.some((i) => !i.ready);
   setHidden($("#clearFiles"), sel.length === 0);
@@ -396,6 +604,7 @@ function renderSendPanel(t) {
     waiting: [`Esperando a ${peer}…`, "En el otro equipo debe pulsar Aceptar."],
     active: [`Enviando a ${peer}`, `Archivo ${Math.min(t.filesDone + 1, t.files)} de ${t.files}`],
     reconnecting: [`Reconectando con ${peer}…`, t.err || "El progreso quedó guardado. Reintentando automáticamente."],
+    paused: [`Envío en pausa (${pct}%)`, t.err || "El progreso quedó guardado. Pulsa Reanudar cuando quieras."],
     done: [`¡Listo! Enviado a ${peer}`, `${plural(t.files, "archivo", "archivos")} · ${fmtBytes(t.total)}`],
     error: ["No se pudo enviar", t.err],
     rejected: [`${peer} rechazó el envío`, "Puedes intentarlo de nuevo cuando quieras."],
@@ -403,12 +612,39 @@ function renderSendPanel(t) {
   }[t.status] || ["", ""];
   setText($("#tpTitle"), T[0]);
   setText($("#tpSub"), T[1]);
+
+  const showProg = t.status === "preparing" || t.status === "waiting" || t.status === "active" || t.status === "reconnecting" || t.status === "paused" || t.status === "done";
   const indet = t.status === "preparing" || t.status === "waiting" || ((t.status === "active" || t.status === "reconnecting") && !t.total);
   $("#tpProg").classList.toggle("indet", indet);
-  $("#tpBar").style.transform = indet ? "" : `scaleX(${t.status === "done" ? 1 : t.done / t.total})`;
-  setText($("#tpPct"), (t.status === "active" || t.status === "reconnecting") ? pct + "%" : t.status === "done" ? "100%" : "");
-  setText($("#tpSpeed"), t.status === "active" && t.speed > 0 ? `${fmtBytes(t.speed)}/s · faltan ${fmtEta(t.eta)}` : (t.status === "active" || t.status === "reconnecting") ? `${fmtBytes(t.done)} de ${fmtBytes(t.total)}` : "");
+  if (showProg) {
+    $("#tpBar").style.transform = indet ? "" : `scaleX(${t.status === "done" ? 1 : t.total ? t.done / t.total : 0})`;
+  }
+  setText($("#tpPct"), (t.status === "active" || t.status === "reconnecting" || t.status === "paused") ? pct + "%" : t.status === "done" ? "100%" : "");
+  setText($("#tpSpeed"),
+    t.status === "active" && t.speed > 0
+      ? `${fmtBytes(t.speed)}/s · faltan ${fmtEta(t.eta)}`
+      : (t.status === "active" || t.status === "reconnecting" || t.status === "paused")
+        ? `${fmtBytes(t.done)} de ${fmtBytes(t.total)}`
+        : ""
+  );
   setText($("#tpFile"), t.current || "");
+
+  // Gráfica sparkline en vivo
+  const hist = t.speedHistory || [];
+  const showSpark = (t.status === "active" || t.status === "reconnecting" || t.status === "paused") && hist.length >= 2;
+  setHidden($("#tpSparkWrap"), !showSpark);
+  if (showSpark) {
+    renderSparkline($("#tpSpark"), hist, "blue");
+    const peak = Math.max(...hist);
+    setText($("#tpPeak"), peak > 0 ? `Máx ${fmtBytes(peak)}/s` : "");
+  }
+
+  // Botón Reanudar (en pausa o error reanudable)
+  const canResume = !!t.canResume && (t.status === "paused" || t.status === "error");
+  setHidden($("#tpResume"), !canResume);
+  // Si es error y ya mostramos Reanudar, ocultar Reintentar duplicado
+  setHidden($("#tpRetry"), !(t.status === "rejected" || t.status === "canceled" || (t.status === "error" && !canResume)));
+  syncSpeedButtons();
 }
 
 /* ---- recibir ---- */
@@ -419,6 +655,7 @@ function renderReceive() {
   setText($("#rxTitle"), on ? "Listo para recibir" : "Recibir en pausa");
   setText($("#rxToggle"), on ? "Dejar de recibir" : "Volver a recibir");
   $("#rxToggle").className = "btn " + (on ? "btn-ghost" : "btn-coral");
+
   const ips = $("#rxIps");
   const labels = st.device.ips.map((ip) => (st.device.port === 47625 ? ip : `${ip}:${st.device.port}`));
   const remIp = st.remote?.state === "connected" ? (st.remote.ip || "") : "";
@@ -429,13 +666,14 @@ function renderReceive() {
     if (remIp) {
       html += `<button type="button" class="chip-ip remote mono" data-copy="${esc(remIp)}" title="Dirección por Internet (clic para copiar)">${ic("copy")}Internet: ${esc(remIp)}</button>`;
     }
-    html += labels.map((l) => `<span class="chip-ip mono" title="Dirección en tu Wi-Fi / red local">${esc(l)}</span>`).join("");
+    html += labels.map((l) => `<button type="button" class="chip-ip mono" data-copy="${esc(l)}" title="Dirección en tu Wi-Fi local (clic para copiar)">${ic("copy")}${esc(l)}</button>`).join("");
     ips.innerHTML = html || '<span class="faint">Sin conexión a una red</span>';
   }
   renderRemoteBar($("#rxRemoteBar"), "recv");
   setText($("#destPath"), st.dest);
   setHidden($("#destFree"), !st.destFree);
-  if (st.destFree) setText($("#destFree"), "Espacio libre en este disco: " + fmtBytes(st.destFree));
+  if (st.destFree) setText($("#destFreeText"), "Espacio libre en este disco: " + fmtBytes(st.destFree));
+
   const chips = $("#destChips");
   const opts = st.destOptions.map((o) => ({ ...o, on: same(o.path, st.dest) }));
   const custom = !opts.some((o) => o.on);
@@ -444,12 +682,13 @@ function renderReceive() {
     chips.dataset.sig = sig2;
     const iconFor = { downloads: "download", desktop: "monitor", documents: "file-text", videos: "file-video", pictures: "file-image" };
     chips.innerHTML =
-      opts.map((o) => `<button class="chip" data-path="${esc(o.path)}" aria-pressed="${o.on}">${ic(iconFor[o.key] || "folder")}${esc(o.label)}</button>`).join("") +
-      (custom ? `<button class="chip" aria-pressed="true" data-path="${esc(st.dest)}">${ic("folder")}${esc(baseName(st.dest))}</button>` : "") +
-      `<button class="chip" id="chipOther">${ic("folder-plus")}Otra carpeta…</button>`;
+      opts.map((o) => `<button type="button" class="chip" data-path="${esc(o.path)}" aria-pressed="${o.on}">${ic(iconFor[o.key] || "folder")}${esc(o.label)}</button>`).join("") +
+      (custom ? `<button type="button" class="chip" aria-pressed="true" data-path="${esc(st.dest)}">${ic("folder")}${esc(baseName(st.dest))}</button>` : "") +
+      `<button type="button" class="chip" id="chipOther">${ic("folder-plus")}Otra carpeta…</button>`;
   }
   const ask = $("#askConfirm");
   if (ask.checked !== st.askConfirm) ask.checked = st.askConfirm;
+
   const list = $("#rxList");
   const all = st.transfers.filter((t) => t.dir === "recv");
   const live = all.find((t) => t.status === "active");
@@ -462,6 +701,9 @@ function renderReceive() {
     $("#raBar").style.transform = `scaleX(${live.total ? live.done / live.total : 0})`;
     setText($("#raFile"), `${live.current ? live.current + " · " : ""}${fmtBytes(live.done)} de ${fmtBytes(live.total)}`);
     setText($("#raSpeed"), live.speed > 0 ? `${fmtBytes(live.speed)}/s · faltan ${fmtEta(live.eta)}` : "");
+    const hist = live.speedHistory || [];
+    setHidden($("#raSpark"), hist.length < 2);
+    if (hist.length >= 2) renderSparkline($("#raSpark"), hist, "coral");
   }
   const rx = all.filter((t) => t !== live);
   reconcile(list, rx, (t) => t.id, makeTransferRow, updateTransferRow);
@@ -493,12 +735,21 @@ function renderIncoming() {
   $("#inDest").title = st.dest;
   setHidden($("#inMore"), st.incoming.length < 2);
   setText($("#inMore"), `Hay ${st.incoming.length - 1} solicitud(es) más esperando.`);
-  if (shownIncoming !== inc.id) { shownIncoming = inc.id; $("#inYes").focus(); }
+  if (shownIncoming !== inc.id) {
+    shownIncoming = inc.id;
+    playChime("incoming");
+    $("#inYes").focus();
+  }
 }
 
 /* ---- ajustes ---- */
 function renderSettings() {
   if (!$("#ovSettings").hidden) {
+    syncThemeControls();
+    syncSpeedButtons();
+    const soundEl = $("#soundToggle");
+    if (soundEl && soundEl.checked !== !st.muteSound) soundEl.checked = !st.muteSound;
+
     const r = st.remote || { state: "off" };
     setHidden($("#remOff"), r.state !== "off");
     setHidden($("#remStarting"), r.state !== "starting");
@@ -525,6 +776,7 @@ function renderSettings() {
     $("#shareRemove").disabled = !!sh.busy;
     setText($("#shareInstall"), sh.busy ? "Un momento…" : "Activar en Compartir");
     if (sh.registered) setHidden($("#shareDev"), true);
+
     const dev = st.device;
     $("#setAbout").innerHTML =
       `Pásalo ${esc(st.version)}<br>` +
@@ -534,34 +786,114 @@ function renderSettings() {
       `Datos: <span class="mono">${esc(st.dataDir)}</span>`;
   }
 }
-function openSettings() {
+function openSettings(scrollToId = "") {
   setHidden($("#ovSettings"), false);
   act("integration", { action: "share-refresh" });
-  $("#setName").value = st.device.name;
+  if (st) $("#setName").value = st.device.name;
   renderSettings();
+  if (scrollToId) {
+    const el = $("#" + scrollToId);
+    if (el) el.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
+  }
 }
 function closeSettings() { setHidden($("#ovSettings"), true); }
+
+/* ------------------------------------------------------------ pegar y arrastrar archivos */
+async function pasteFromClipboard() {
+  const r = await act("files/paste");
+  if (r && r.added > 0) {
+    toast(`Se ${r.added === 1 ? "agregó 1 elemento" : "agregaron " + r.added + " elementos"} desde el portapapeles.`, "ok");
+    if (view !== "send") go("send");
+  }
+}
+
+async function uploadDroppedFiles(fileList) {
+  const files = [...fileList];
+  if (!files.length) return;
+  const maxOne = 100 * 1024 * 1024;
+  const big = files.find((f) => f.size > maxOne);
+  if (big) {
+    toast(`«${big.name}» pesa más de 100 MB: cópialo con Ctrl+C y pégalo aquí con Ctrl+V (funciona hasta +2 TB sin copiar nada).`, "info", 6500);
+    return;
+  }
+  const fd = new FormData();
+  let count = 0;
+  for (const f of files) {
+    if (f.size === 0 && !f.type && !f.name.includes(".")) continue; // probable carpeta
+    fd.append("file", f, f.name);
+    count++;
+  }
+  if (count === 0) {
+    toast("Para enviar carpetas usa Ctrl+C y Ctrl+V desde el Explorador o el botón Carpeta.", "info", 5500);
+    return;
+  }
+  try {
+    const r = await fetch("/api/files/drop", {
+      method: "POST",
+      headers: { "X-Pasalo-Token": TOKEN },
+      body: fd,
+    });
+    let j = {};
+    try { j = await r.json(); } catch { /* sin cuerpo */ }
+    if (!r.ok) throw new Error(j.error || "No pude agregar los archivos arrastrados.");
+    toast(`Se ${j.added === 1 ? "agregó 1 archivo" : "agregaron " + j.added + " archivos"}.`, "ok");
+    if (view !== "send") go("send");
+  } catch (e) {
+    toast(e.message, "error", 6000);
+  }
+}
 
 /* ------------------------------------------------------------ eventos */
 async function pick(kind) {
   const r = await act("files/pick", { kind });
   if (r && !r.canceled && r.added === 0 && kind === "folder") toast("Esa carpeta ya estaba en la lista.", "info");
 }
+
 function bind() {
   $("#brand").onclick = () => go("home");
+  $$(".seg-nav .seg-btn").forEach((b) => (b.onclick = () => go(b.dataset.nav)));
   $$("[data-back]").forEach((b) => (b.onclick = () => go("home")));
-  $("#btnSettings").onclick = openSettings;
+
+  $("#btnSettings").onclick = () => openSettings();
   $("#setClose").onclick = closeSettings;
   $("#ovSettings").addEventListener("mousedown", (e) => { if (e.target.id === "ovSettings") closeSettings(); });
 
-  $("#goSend").onclick = () => { go("send"); if (!st.selection.length) pick("files"); };
+  $("#btnTheme").onclick = () => {
+    const next = isDarkEffective() ? "light" : "dark";
+    applyTheme(next);
+  };
+  $("#themeSeg").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-theme-val]");
+    if (b) applyTheme(b.dataset.themeVal);
+  });
+
+  $("#netPill").onclick = () => {
+    if (st?.remote?.state === "needs_login") act("remote", { action: "open-auth" });
+    else openSettings("setRemote");
+  };
+  $("#homeRemoteBtn").onclick = () => {
+    const s = st?.remote?.state;
+    if (s === "off") act("remote", { action: "enable" });
+    else if (s === "needs_login") act("remote", { action: "open-auth" });
+    else openSettings("setRemote");
+  };
+  $("#me").onclick = () => {
+    const ip = st?.device?.ips?.[0];
+    if (ip) copyText(ip, "Tu dirección local (" + ip + ") fue copiada.");
+    else openSettings();
+  };
+
+  $("#goSend").onclick = () => { go("send"); if (st && !st.selection.length) pick("files"); };
   $("#goRecv").onclick = () => go("receive");
 
   $("#pickFiles").onclick = () => pick("files");
   $("#pickFolder").onclick = () => pick("folder");
+  $("#pasteFiles").onclick = pasteFromClipboard;
   $("#addFiles").onclick = () => pick("files");
   $("#addFolder").onclick = () => pick("folder");
-  $("#clearFiles").onclick = () => act("files/clear");
+  $("#addPaste").onclick = pasteFromClipboard;
+  $("#clearFiles").onclick = () => { fileQuery = ""; $("#fileFilter").value = ""; act("files/clear"); };
+  $("#fileFilter").addEventListener("input", (e) => { fileQuery = e.target.value; renderSend(); });
   $("#sendItems").addEventListener("click", (e) => {
     const x = e.target.closest(".x-btn");
     if (x) act("files/remove", { id: x.closest(".row").dataset.id });
@@ -573,7 +905,7 @@ function bind() {
     if (remBtn) { act("remote", { action: remBtn.dataset.rem }); return; }
     const copyBtn = e.target.closest("[data-copy]");
     if (copyBtn) { copyText(copyBtn.dataset.copy, "Dirección copiada."); return; }
-    if (e.target.closest("[data-open-settings]")) { openSettings(); }
+    if (e.target.closest("[data-open-settings]")) { openSettings("setRemote"); }
   });
 
   const manual = async () => {
@@ -589,16 +921,36 @@ function bind() {
 
   // panel de progreso del envío
   const curId = () => $("#tpSend").dataset.id;
+  $("#tpPause").onclick = () => act("transfer/pause", { id: curId() });
+  $("#tpResume").onclick = () => act("transfer/resume", { id: curId() });
   $("#tpCancel").onclick = () => act("transfer/cancel", { id: curId() });
-  $("#tpClose").onclick = () => dismissed.add(curId()) && render();
+  $("#tpClose").onclick = () => { dismissed.add(curId()); render(); };
   $("#tpMore").onclick = () => { dismissed.add(curId()); render(); };
   $("#tpFinish").onclick = async () => { dismissed.add(curId()); await act("files/clear"); go("home"); };
   $("#tpRetry").onclick = async () => {
-    const id = curId(), dev = sentTo[id];
-    if (!dev || !st.devices.some((d) => d.id === dev)) { dismissed.add(id); render(); toast("Ese equipo ya no aparece. Elígelo de nuevo en la lista.", "info"); return; }
+    const id = curId();
+    const cur = st.transfers.find((x) => x.id === id);
+    const dev = sentTo[id] || cur?.deviceId;
+    if (!dev || !st.devices.some((d) => d.id === dev)) {
+      dismissed.add(id); render();
+      toast("Ese equipo ya no aparece. Elígelo de nuevo en la lista.", "info");
+      return;
+    }
     dismissed.add(id);
     sendTo(dev);
   };
+
+  // límite de velocidad en vivo (en panel de envío y en ajustes)
+  const onSpeedClick = (e) => {
+    const b = e.target.closest("button[data-speed]");
+    if (!b) return;
+    const v = Number(b.dataset.speed);
+    act("settings", { maxSpeedMBps: v }).then((r) => {
+      if (r) toast(v > 0 ? `Velocidad limitada a ${v} MB/s.` : "Velocidad sin límite.", "ok", 2600);
+    });
+  };
+  $("#tpSpeedSeg").addEventListener("click", onSpeedClick);
+  $("#speedSeg").addEventListener("click", onSpeedClick);
 
   // recibir
   $("#rxToggle").onclick = () => act("receive", { on: !st.receiving });
@@ -610,6 +962,7 @@ function bind() {
     else act("dest", { path: c.dataset.path });
   });
   $("#askConfirm").onchange = (e) => act("settings", { askConfirm: e.target.checked });
+  $("#soundToggle").onchange = (e) => act("settings", { muteSound: !e.target.checked });
   $("#raCancel").onclick = () => act("transfer/cancel", { id: $("#rxActive").dataset.id });
   bindTransferList($("#rxList"));
   bindTransferList($("#recentList"));
@@ -632,8 +985,9 @@ function bind() {
   $("#remCancelLogin").onclick = () => act("remote", { action: "disable" });
   $("#remDisableErr").onclick = () => act("remote", { action: "disable" });
   $("#remLogout").onclick = async () => { if (await act("remote", { action: "logout" })) toast("Sesión remota cerrada.", "ok"); };
+  $("#openDataDir").onclick = () => act("open-data");
 
-  // ajustes
+  // ajustes generales y Windows
   const saveName = async () => { const r = await act("settings", { name: $("#setName").value }); if (r) toast("Nombre guardado.", "ok"); };
   $("#setNameSave").onclick = saveName;
   $("#setName").addEventListener("keydown", (e) => { if (e.key === "Enter") saveName(); });
@@ -663,29 +1017,68 @@ function bind() {
   $("#shareRemove").onclick = async () => { if (await act("integration", { action: "share-uninstall" })) toast("Se quitó de Compartir.", "ok"); };
   $("#setUninstall").onclick = async () => { if (await act("integration", { action: "uninstall" })) toast("Se quitó la integración con Windows.", "ok"); };
 
-  // teclado
+  // atajos de teclado (Escape, Ctrl+V pegar archivos, Ctrl+O abrir archivos)
   document.addEventListener("keydown", (e) => {
+    const inField = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
     if (!$("#ovIncoming").hidden) {
       if (e.key === "Escape") { e.preventDefault(); respond(false); }
       return;
     }
     if (e.key === "Escape") {
       if (!$("#ovSettings").hidden) closeSettings();
-      else if (view !== "home" && !(e.target instanceof HTMLInputElement)) go("home");
+      else if (view !== "home" && !inField) go("home");
+      return;
+    }
+    if (!inField && $("#ovSettings").hidden && (e.ctrlKey || e.metaKey)) {
+      const k = e.key.toLowerCase();
+      if (k === "v") {
+        e.preventDefault();
+        pasteFromClipboard();
+      } else if (k === "o") {
+        e.preventDefault();
+        if (view !== "send") go("send");
+        pick("files");
+      }
     }
   });
 
-  // no dejar que arrastrar un archivo cambie la página
-  window.addEventListener("dragover", (e) => e.preventDefault());
+  // arrastrar y soltar archivos en cualquier parte de la ventana
+  const setDragUI = (on) => {
+    setHidden($("#dropOverlay"), !on);
+    $("#sendEmpty").classList.toggle("is-drag", on);
+  };
+  window.addEventListener("dragenter", (e) => {
+    if (!e.dataTransfer || ![...e.dataTransfer.types].includes("Files")) return;
+    e.preventDefault();
+    dragDepth++;
+    setDragUI(true);
+  });
+  window.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer || ![...e.dataTransfer.types].includes("Files")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  });
+  window.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) setDragUI(false);
+  });
   window.addEventListener("drop", (e) => {
     e.preventDefault();
-    if (e.dataTransfer && e.dataTransfer.files.length) toast("Arrastrar aún no funciona: usa «Archivos» o clic derecho → Enviar con Pásalo.", "info", 5500);
+    dragDepth = 0;
+    setDragUI(false);
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+      uploadDroppedFiles(e.dataTransfer.files);
+    }
   });
-  window.addEventListener("contextmenu", (e) => { if (!(e.target instanceof HTMLInputElement)) e.preventDefault(); });
+
+  window.addEventListener("contextmenu", (e) => {
+    if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) e.preventDefault();
+  });
 }
 
+syncThemeControls();
 bind();
-showView();
+showView(false);
 connect();
 // refresco ligero para "hace un momento…" y para quitar equipos que desaparecen
 setInterval(() => { if (st) render(); }, 5000);

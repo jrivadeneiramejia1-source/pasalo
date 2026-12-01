@@ -23,7 +23,7 @@ jobs:
       - name: Compilar para Windows
         run: |
           mkdir -p dist
-          VER="2.0.0"
+          VER="2.1.0"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
           fi
@@ -43,15 +43,19 @@ jobs:
             gh release upload "${TAG}" dist/Pasalo.exe --clobber
           else
             gh release create "${TAG}" dist/Pasalo.exe \
-              --title "Pásalo ${TAG} — >2 TB reanudable y envío por Internet" \
+              --title "Pásalo ${TAG} — Nueva interfaz, pausa/reanudar, arrastrar y pegar (Ctrl+V)" \
               --notes-file - <<'NOTES'
           ## Pásalo (Windows 64 bits)
 
           Descarga **`Pasalo.exe`** abajo y ábrelo directamente en Windows (un solo archivo, sin instalador y sin permisos de administrador).
 
-          ### Novedades principales
-          - **Envío por Internet integrado (otra ciudad / otro Wi-Fi):** incluye **Tailscale (`tsnet`)** embebido dentro del mismo `Pasalo.exe`. Pulsa **Activar por Internet** en ambos equipos, inicia sesión una sola vez con la misma cuenta gratuita y se encuentran solos (si están en el mismo Wi-Fi, Pásalo prioriza la red local).
-          - **Motor para archivos de más de 2 TB:** bloques de 8 MiB en 4 hilos paralelos, verificación SHA-256 por bloque, reanudación persistente y reconexión automática ante cortes, verificación de espacio libre en disco y prevención de suspensión de Windows.
-          - **Botón «Compartir» de Windows corregido:** ahora incluye `PasaloShare.exe` embebido correctamente.
+          ### Novedades en esta versión
+          - **Interfaz rediseñada y más fluida:** navegación superior segmentada (*Inicio · Enviar · Recibir*), indicador en vivo de conexión por Internet, selector manual de **tema Claro / Oscuro / Sistema** y transiciones suaves (`View Transitions`).
+          - **Pausar y reanudar envíos:** pausa cualquier envío grande sin perder ni un bloque y reanúdalo exactamente donde quedó (desde la pantalla *Enviar* o *Actividad reciente*).
+          - **Límite de velocidad en vivo:** elige *Sin límite*, *5*, *10*, *25* o *50 MB/s* en caliente sin reiniciar envíos de varios TB.
+          - **Gráfica de velocidad en vivo (sparkline)** tanto al enviar como al recibir, más aviso sonoro sutil (desactivable en *Ajustes*).
+          - **Arrastrar y soltar + Pegar nativo (`Ctrl+V`) y `Ctrl+O`:** arrastra archivos a la ventana o copia archivos/carpetas de cualquier tamaño (hasta +2 TB) en el Explorador con `Ctrl+C` y pégalos en Pásalo con `Ctrl+V`.
+          - **Buscador rápido en la cola de archivos**, copia rápida de IP local/remota con un clic y botón *Abrir carpeta de datos*.
+          - Incluye todo lo de v2.0.0: **Tailscale integrado (`tsnet`)** para envíos entre ciudades, motor paralelo >2 TB con SHA-256 por bloque y botón *Compartir* de Windows.
           NOTES
           fi

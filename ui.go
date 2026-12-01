@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -77,6 +78,8 @@ func (u *UIServer) serve(ln net.Listener) {
 	api("GET /api/events", u.events)
 	api("POST /api/files/pick", u.pickFiles)
 	api("POST /api/files/add", u.addFiles)
+	api("POST /api/files/paste", u.pasteFiles)
+	api("POST /api/files/drop", u.dropFiles)
 	api("POST /api/files/remove", u.removeFile)
 	api("POST /api/files/clear", func(w http.ResponseWriter, r *http.Request) { u.app.clearSelection(); ok(w) })
 	api("POST /api/receive", u.receive)
@@ -86,9 +89,12 @@ func (u *UIServer) serve(ln net.Listener) {
 	api("POST /api/manual", u.manual)
 	api("POST /api/send", u.send)
 	api("POST /api/incoming/respond", u.respond)
+	api("POST /api/transfer/pause", u.pauseTransfer)
+	api("POST /api/transfer/resume", u.resumeTransfer)
 	api("POST /api/transfer/cancel", u.cancelTransfer)
 	api("POST /api/transfer/remove", u.removeTransfer)
 	api("POST /api/reveal", u.reveal)
+	api("POST /api/open-data", func(w http.ResponseWriter, r *http.Request) { openFolder(u.app.dataDir); ok(w) })
 	api("POST /api/settings", u.settings)
 	api("POST /api/integration", u.integration)
 	api("POST /api/remote", u.remoteAction)
@@ -261,6 +267,120 @@ func (u *UIServer) addFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "added": n})
 }
 
+const (
+	dropMaxRequest = 128 << 20 // 128 MiB por lote arrastrado
+	dropMaxFile    = 100 << 20 // 100 MiB por archivo individual arrastrado
+)
+
+func dropStagingRoot() string {
+	return filepath.Join(os.TempDir(), "pasalo-drop")
+}
+
+func pruneDropStaging() {
+	root := dropStagingRoot()
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-24 * time.Hour)
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			_ = os.RemoveAll(filepath.Join(root, e.Name()))
+		}
+	}
+}
+
+func (u *UIServer) pasteFiles(w http.ResponseWriter, r *http.Request) {
+	paths, err := clipboardFilePaths()
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	if len(paths) == 0 {
+		fail(w, 400, "No hay archivos copiados en el portapapeles. Copia archivos o carpetas en el Explorador (Ctrl+C) y pega aquí (Ctrl+V).")
+		return
+	}
+	n := u.app.addPaths(paths)
+	if n == 0 {
+		fail(w, 400, "Esos archivos ya estaban en la lista o ya no existen")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "added": n})
+}
+
+func (u *UIServer) dropFiles(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, dropMaxRequest)
+	mr, err := r.MultipartReader()
+	if err != nil {
+		fail(w, 400, "No pude leer los archivos arrastrados")
+		return
+	}
+	dir := filepath.Join(dropStagingRoot(), randomID(6))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		fail(w, 500, "No pude preparar la carpeta temporal")
+		return
+	}
+	var paths []string
+	var total int64
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			fail(w, 400, "El lote arrastrado supera el límite (100 MB). Para archivos grandes o carpetas usa Ctrl+C y Ctrl+V o los botones Archivos / Carpeta.")
+			return
+		}
+		fname := sanitizeSegment(filepath.Base(strings.ReplaceAll(part.FileName(), "\\", "/")))
+		if fname == "" {
+			_ = part.Close()
+			continue
+		}
+		dst := filepath.Join(dir, fname)
+		if _, stErr := os.Stat(dst); stErr == nil {
+			ext := filepath.Ext(fname)
+			base := strings.TrimSuffix(fname, ext)
+			dst = filepath.Join(dir, fmt.Sprintf("%s-%s%s", base, randomID(3), ext))
+		}
+		fh, ferr := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+		if ferr != nil {
+			_ = part.Close()
+			continue
+		}
+		n, cerr := io.Copy(fh, io.LimitReader(part, dropMaxFile+1))
+		_ = fh.Close()
+		_ = part.Close()
+		if cerr != nil || n > dropMaxFile {
+			_ = os.Remove(dst)
+			if n > dropMaxFile {
+				_ = os.RemoveAll(dir)
+				fail(w, 413, fmt.Sprintf("«%s» supera 100 MB: cópialo con Ctrl+C y pégalo aquí con Ctrl+V (funciona hasta +2 TB sin copiar nada).", fname))
+				return
+			}
+			continue
+		}
+		total += n
+		if total > dropMaxRequest {
+			_ = os.RemoveAll(dir)
+			fail(w, 413, "El lote arrastrado supera 128 MB: usa Ctrl+C / Ctrl+V o el botón Carpeta para envíos grandes.")
+			return
+		}
+		paths = append(paths, dst)
+	}
+	if len(paths) == 0 {
+		_ = os.RemoveAll(dir)
+		fail(w, 400, "No se recibieron archivos válidos. Si arrastraste una carpeta, usa Ctrl+C / Ctrl+V o el botón Carpeta.")
+		return
+	}
+	added := u.app.addPaths(paths)
+	writeJSON(w, 200, map[string]any{"ok": true, "added": added})
+}
+
 func (u *UIServer) removeFile(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ID string `json:"id"`
@@ -395,6 +515,34 @@ func (u *UIServer) respond(w http.ResponseWriter, r *http.Request) {
 	ok(w)
 }
 
+func (u *UIServer) pauseTransfer(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ID string `json:"id"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if err := u.app.pauseTransfer(in.ID); err != nil {
+		fail(w, 400, capitalize(err.Error()))
+		return
+	}
+	ok(w)
+}
+
+func (u *UIServer) resumeTransfer(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ID string `json:"id"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if err := u.app.resumeTransfer(in.ID); err != nil {
+		fail(w, 400, capitalize(err.Error()))
+		return
+	}
+	ok(w)
+}
+
 func (u *UIServer) cancelTransfer(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ID string `json:"id"`
@@ -445,8 +593,10 @@ func (u *UIServer) reveal(w http.ResponseWriter, r *http.Request) {
 
 func (u *UIServer) settings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Name       *string `json:"name"`
-		AskConfirm *bool   `json:"askConfirm"`
+		Name         *string `json:"name"`
+		AskConfirm   *bool   `json:"askConfirm"`
+		MaxSpeedMBps *int    `json:"maxSpeedMBps"`
+		MuteSound    *bool   `json:"muteSound"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -456,6 +606,12 @@ func (u *UIServer) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.AskConfirm != nil {
 		u.app.setAskConfirm(*in.AskConfirm)
+	}
+	if in.MaxSpeedMBps != nil {
+		u.app.setMaxSpeed(*in.MaxSpeedMBps)
+	}
+	if in.MuteSound != nil {
+		u.app.setMuteSound(*in.MuteSound)
 	}
 	ok(w)
 }

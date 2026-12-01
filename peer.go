@@ -960,9 +960,10 @@ func expandSelection(items []*FileItem) ([]sendFile, int, error) {
 }
 
 type progressReader struct {
-	r io.Reader
-	t *Transfer
-	a *App
+	ctx context.Context
+	r   io.Reader
+	t   *Transfer
+	a   *App
 }
 
 // slowKBps limita la velocidad de envío; solo se usa para pruebas y capturas
@@ -980,6 +981,9 @@ func (p *progressReader) Read(b []byte) (int, error) {
 	if n > 0 {
 		p.t.done.Add(int64(n))
 		p.a.touch()
+		if p.ctx != nil {
+			p.a.throttle(p.ctx, n)
+		}
 	}
 	return n, err
 }
@@ -1009,8 +1013,8 @@ func (a *App) startSend(deviceID string) (*Transfer, error) {
 		items[i] = it.clone()
 	}
 	t := &Transfer{
-		ID: randomID(6), Dir: "send", Peer: devCopy.Name, Status: "preparing",
-		Started: time.Now(), cancel: cancel,
+		ID: randomID(6), Dir: "send", Peer: devCopy.Name, DeviceID: devCopy.ID,
+		Status: "preparing", Started: time.Now(), cancel: cancel, items: items, peerDev: devCopy,
 	}
 	a.addTransferLocked(t)
 	a.mu.Unlock()
@@ -1020,6 +1024,87 @@ func (a *App) startSend(deviceID string) (*Transfer, error) {
 		a.runSend(ctx, t, devCopy, items)
 	}()
 	return t, nil
+}
+
+// pauseTransfer detiene un envío sin borrar el progreso parcial en el receptor.
+func (a *App) pauseTransfer(id string) error {
+	t := a.findTransfer(id)
+	if t == nil {
+		return errors.New("no encontré esa transferencia")
+	}
+	if t.Dir != "send" {
+		return errors.New("solo se pueden pausar envíos")
+	}
+	a.mu.Lock()
+	if !isRunningStatus(t.Status) {
+		a.mu.Unlock()
+		return nil
+	}
+	cancel := t.cancel
+	a.mu.Unlock()
+	t.paused.Store(true)
+	if cancel != nil {
+		cancel()
+	}
+	return nil
+}
+
+// resumeTransfer retoma un envío pausado o fallido exactamente donde quedó.
+func (a *App) resumeTransfer(id string) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	a.mu.Lock()
+	var t *Transfer
+	for _, x := range a.transfers {
+		if x.ID == id {
+			t = x
+			break
+		}
+	}
+	if t == nil || t.Dir != "send" || len(t.items) == 0 || (t.DeviceID == "" && t.peerDev.Addr == "") {
+		a.mu.Unlock()
+		cancel()
+		return errors.New("esa transferencia no se puede reanudar")
+	}
+	if t.Status != "paused" && t.Status != "error" {
+		a.mu.Unlock()
+		cancel()
+		return errors.New("esa transferencia ya está en curso o terminada")
+	}
+	if a.hasActiveSendLocked() {
+		a.mu.Unlock()
+		cancel()
+		return errors.New("ya hay un envío en curso")
+	}
+	var devCopy Device
+	if dev := a.devices[t.DeviceID]; dev != nil {
+		devCopy = *dev
+	} else if t.peerDev.Addr != "" {
+		devCopy = t.peerDev
+	} else {
+		a.mu.Unlock()
+		cancel()
+		return errors.New("ese equipo no aparece ahora; asegúrate de que esté en modo Recibir")
+	}
+	items := make([]*FileItem, len(t.items))
+	for i, it := range t.items {
+		items[i] = it.clone()
+	}
+	t.paused.Store(false)
+	t.canceled.Store(false)
+	t.Status = "preparing"
+	t.Err = ""
+	t.Ended = time.Time{}
+	t.cancel = cancel
+	t.cancelHook = nil
+	a.updateSleepLocked()
+	a.mu.Unlock()
+	a.touch()
+
+	go func() {
+		defer cancel()
+		a.runSend(ctx, t, devCopy, items)
+	}()
+	return nil
 }
 
 func (a *App) runSend(ctx context.Context, t *Transfer, dev Device, items []*FileItem) {
@@ -1048,6 +1133,8 @@ func (a *App) runSend(ctx context.Context, t *Transfer, dev Device, items []*Fil
 	session := ""
 	fail := func(err error, sendCancel bool) {
 		switch {
+		case t.paused.Load():
+			a.setStatus(t, "paused", "En pausa · el progreso quedó guardado")
 		case errors.Is(err, errPeerCanceled):
 			a.setStatus(t, "canceled", "El otro equipo canceló la recepción")
 		case t.canceled.Load() || errors.Is(err, context.Canceled):
@@ -1151,7 +1238,7 @@ func (a *App) uploadOne(ctx context.Context, c *http.Client, base, sid string, i
 		return fmt.Errorf("no pude leer «%s»: %w", filepath.Base(f.abs), err)
 	}
 	defer fh.Close()
-	var rd io.Reader = &progressReader{r: fh, t: t, a: a}
+	var rd io.Reader = &progressReader{ctx: ctx, r: fh, t: t, a: a}
 	if f.size == 0 {
 		rd = http.NoBody
 	}

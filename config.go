@@ -16,6 +16,8 @@ type Config struct {
 	DestDir       string `json:"destDir"`
 	AskConfirm    bool   `json:"askConfirm"`
 	RemoteEnabled bool   `json:"remoteEnabled,omitempty"`
+	MaxSpeedMBps  int    `json:"maxSpeedMBps,omitempty"`
+	MuteSound     bool   `json:"muteSound,omitempty"`
 }
 
 func randomID(n int) string {

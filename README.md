@@ -82,7 +82,8 @@ peer.go            protocolo entre equipos (TLS, oferta, recepción/envío v1/v2
 transfer_v2.go     motor >2 TB: bloques 8 MiB paralelos, SHA-256, reanudación y reconexión
 remote.go          Tailscale embebido (tsnet), login en navegador y descubrimiento remoto
 discovery.go       búsqueda de equipos por UDP, IP manual y coordinación remota
-ui.go              servidor local de la interfaz (API + eventos SSE)
+ui.go              servidor local de la interfaz (API, drag & drop, portapapeles, pausa/reanudar y eventos SSE)
+clipboard_*.go     lectura nativa del portapapeles de Windows (CF_HDROP para Ctrl+V) y apertura de carpetas
 disk_*.go, sleep_*.go
                    espacio libre en disco y prevención de suspensión en Windows
 share.go, share_*.go  registro del botón Compartir de Windows
@@ -90,11 +91,11 @@ share/             receptor de Compartir (C#, .NET Framework 4.8)
 sharepkg/          manifiesto y receptor ya compilado que se instalan al activar Compartir
 window_windows.go, platform_windows.go, integration_windows.go
                    ventana WebView2, plan B con Edge, instalación en Windows
-web/               interfaz (HTML, CSS, JS, tipografía e iconos, sin internet)
+web/               interfaz (HTML, CSS, JS, tema claro/oscuro, sparkline SVG, tipografía e iconos, sin internet)
 ```
 
 ## Límites conocidos
 
-- Arrastrar archivos a la ventana todavía no está; se eligen con los botones o con el clic derecho.
+- Al **arrastrar y soltar** archivos a la ventana se admiten archivos de hasta 100 MB; para archivos más grandes (hasta +2 TB) o carpetas completas, copia en el Explorador con `Ctrl+C` y pega en Pásalo con `Ctrl+V` (o usa los botones *Archivos* / *Carpeta* / clic derecho).
 - El botón *Compartir* necesita el Modo de programador de Windows (paquete sin firmar) y que Pásalo esté instalado en este equipo.
 - Para el modo **Por Internet**, ambos equipos deben iniciar sesión una sola vez con la misma cuenta gratuita de Tailscale (o compartir el equipo desde el panel de Tailscale).

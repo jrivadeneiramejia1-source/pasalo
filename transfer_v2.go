@@ -726,6 +726,7 @@ func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------- cliente v2 (bloques paralelos + reconexión automática)
 
 type chunkProgressReader struct {
+	ctx  context.Context
 	r    io.Reader
 	t    *Transfer
 	a    *App
@@ -744,6 +745,9 @@ func (p *chunkProgressReader) Read(b []byte) (int, error) {
 		p.sent += int64(n)
 		p.t.done.Add(int64(n))
 		p.a.touch()
+		if p.ctx != nil {
+			p.a.throttle(p.ctx, n)
+		}
 	}
 	return n, err
 }
@@ -811,7 +815,7 @@ func (a *App) runSendV2(ctx context.Context, client *http.Client, base string, o
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if t.canceled.Load() {
+			if t.canceled.Load() || t.paused.Load() {
 				return context.Canceled
 			}
 			if time.Now().After(deadline) {
@@ -1161,7 +1165,7 @@ feed:
 
 func (a *App) uploadOneChunk(ctx context.Context, client *http.Client, base, sid string, idx, cidx int, data []byte, t *Transfer) error {
 	sum := sha256.Sum256(data)
-	pr := &chunkProgressReader{r: bytes.NewReader(data), t: t, a: a}
+	pr := &chunkProgressReader{ctx: ctx, r: bytes.NewReader(data), t: t, a: a}
 	req, err := http.NewRequestWithContext(ctx, "PUT", fmt.Sprintf("%s/v1/chunk/%s/%d/%d", base, sid, idx, cidx), pr)
 	if err != nil {
 		return err

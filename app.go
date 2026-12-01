@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -66,6 +67,10 @@ type App struct {
 	cacheIPs      []string
 	cacheDestFree uint64
 	cacheFreeDir  string
+
+	rateMu        sync.Mutex
+	rateNext      time.Time
+	maxSpeedBytes atomic.Int64
 }
 
 func (a *App) window() Window {
@@ -125,7 +130,8 @@ type Transfer struct {
 	ID         string
 	Dir        string // "send" | "recv"
 	Peer       string
-	Status     string // preparing | waiting | active | reconnecting | done | error | canceled | rejected
+	DeviceID   string
+	Status     string // preparing | waiting | active | reconnecting | paused | done | error | canceled | rejected
 	Err        string
 	Total      int64
 	Files      int
@@ -139,50 +145,59 @@ type Transfer struct {
 	cancel     func()
 	cancelHook func()
 	canceled   atomic.Bool
+	paused     atomic.Bool
+	items      []*FileItem
+	peerDev    Device
 
-	sampleT time.Time
-	sampleB int64
-	speed   float64
+	sampleT   time.Time
+	sampleB   int64
+	speed     float64
+	speedHist []float64
 }
 
 type TransferView struct {
-	ID        string  `json:"id"`
-	Dir       string  `json:"dir"`
-	Peer      string  `json:"peer"`
-	Status    string  `json:"status"`
-	Err       string  `json:"err,omitempty"`
-	Total     int64   `json:"total"`
-	Done      int64   `json:"done"`
-	Files     int     `json:"files"`
-	FilesDone int     `json:"filesDone"`
-	Current   string  `json:"current,omitempty"`
-	Speed     float64 `json:"speed"`
-	ETA       int     `json:"eta"`
-	Started   int64   `json:"started"`
-	Ended     int64   `json:"ended"`
-	Dest      string  `json:"dest,omitempty"`
-	CanReveal bool    `json:"canReveal"`
+	ID           string    `json:"id"`
+	Dir          string    `json:"dir"`
+	Peer         string    `json:"peer"`
+	DeviceID     string    `json:"deviceId,omitempty"`
+	Status       string    `json:"status"`
+	Err          string    `json:"err,omitempty"`
+	Total        int64     `json:"total"`
+	Done         int64     `json:"done"`
+	Files        int       `json:"files"`
+	FilesDone    int       `json:"filesDone"`
+	Current      string    `json:"current,omitempty"`
+	Speed        float64   `json:"speed"`
+	SpeedHistory []float64 `json:"speedHistory,omitempty"`
+	ETA          int       `json:"eta"`
+	Started      int64     `json:"started"`
+	Ended        int64     `json:"ended"`
+	Dest         string    `json:"dest,omitempty"`
+	CanReveal    bool      `json:"canReveal"`
+	CanResume    bool      `json:"canResume,omitempty"`
 }
 
 type State struct {
-	Version     string          `json:"version"`
-	OS          string          `json:"os"`
-	Device      DeviceView      `json:"device"`
-	Selection   []*FileItem     `json:"selection"`
-	Receiving   bool            `json:"receiving"`
-	Dest        string          `json:"dest"`
-	DestFree    uint64          `json:"destFree,omitempty"`
-	DestOptions []FolderOption  `json:"destOptions"`
-	AskConfirm  bool            `json:"askConfirm"`
-	Devices     []*Device       `json:"devices"`
-	Incoming    []*Incoming     `json:"incoming"`
-	Transfers   []TransferView  `json:"transfers"`
-	Integration IntegrationView `json:"integration"`
-	Remote      RemoteView      `json:"remote"`
-	OpenSeq     int             `json:"openSeq"`
-	OpenMode    string          `json:"openMode"`
-	DiscoveryOK bool            `json:"discoveryOk"`
-	DataDir     string          `json:"dataDir"`
+	Version      string          `json:"version"`
+	OS           string          `json:"os"`
+	Device       DeviceView      `json:"device"`
+	Selection    []*FileItem     `json:"selection"`
+	Receiving    bool            `json:"receiving"`
+	Dest         string          `json:"dest"`
+	DestFree     uint64          `json:"destFree,omitempty"`
+	DestOptions  []FolderOption  `json:"destOptions"`
+	AskConfirm   bool            `json:"askConfirm"`
+	MaxSpeedMBps int             `json:"maxSpeedMBps"`
+	MuteSound    bool            `json:"muteSound"`
+	Devices      []*Device       `json:"devices"`
+	Incoming     []*Incoming     `json:"incoming"`
+	Transfers    []TransferView  `json:"transfers"`
+	Integration  IntegrationView `json:"integration"`
+	Remote       RemoteView      `json:"remote"`
+	OpenSeq      int             `json:"openSeq"`
+	OpenMode     string          `json:"openMode"`
+	DiscoveryOK  bool            `json:"discoveryOk"`
+	DataDir      string          `json:"dataDir"`
 }
 
 type DeviceView struct {
@@ -212,12 +227,16 @@ func newApp(dataDir string) *App {
 		nudge:            make(chan struct{}, 1),
 		win:              noWindow{},
 	}
+	if a.cfg.MaxSpeedMBps > 0 {
+		a.maxSpeedBytes.Store(int64(a.cfg.MaxSpeedMBps) << 20)
+	}
 	a.remote = newRemoteManager(a)
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		log.Printf("no pude crear %s: %v", dataDir, err)
 	}
 	_ = saveConfig(dataDir, a.cfg)
 	go a.pruneOldResumes()
+	go pruneDropStaging()
 	return a
 }
 
@@ -338,16 +357,18 @@ func (a *App) snapshot() State {
 	now := time.Now()
 
 	st := State{
-		Version:     version,
-		OS:          runtime.GOOS,
-		Receiving:   a.receiving,
-		Dest:        a.cfg.DestDir,
-		DestFree:    destFree,
-		AskConfirm:  a.cfg.AskConfirm,
-		OpenSeq:     a.openSeq,
-		OpenMode:    a.openMode,
-		DiscoveryOK: a.disc != nil && a.disc.ok,
-		DataDir:     a.dataDir,
+		Version:      version,
+		OS:           runtime.GOOS,
+		Receiving:    a.receiving,
+		Dest:         a.cfg.DestDir,
+		DestFree:     destFree,
+		AskConfirm:   a.cfg.AskConfirm,
+		MaxSpeedMBps: a.cfg.MaxSpeedMBps,
+		MuteSound:    a.cfg.MuteSound,
+		OpenSeq:      a.openSeq,
+		OpenMode:     a.openMode,
+		DiscoveryOK:  a.disc != nil && a.disc.ok,
+		DataDir:      a.dataDir,
 		Device: DeviceView{
 			ID:   a.cfg.DeviceID,
 			Name: a.cfg.DeviceName,
@@ -402,21 +423,31 @@ func (t *Transfer) view(now time.Time) TransferView {
 			} else {
 				t.speed = t.speed*0.6 + inst*0.4
 			}
+			t.speedHist = append(t.speedHist, t.speed)
+			if len(t.speedHist) > 28 {
+				t.speedHist = t.speedHist[len(t.speedHist)-28:]
+			}
 			t.sampleT, t.sampleB = now, done
 		}
 	} else {
 		t.speed = 0
+		t.sampleT = time.Time{}
 	}
 	eta := 0
 	if t.speed > 1 && t.Total > done {
 		eta = int(float64(t.Total-done) / t.speed)
 	}
+	var hist []float64
+	if len(t.speedHist) > 0 && (t.Status == "active" || t.Status == "reconnecting" || t.Status == "paused") {
+		hist = append([]float64(nil), t.speedHist...)
+	}
 	v := TransferView{
-		ID: t.ID, Dir: t.Dir, Peer: t.Peer, Status: t.Status, Err: t.Err,
+		ID: t.ID, Dir: t.Dir, Peer: t.Peer, DeviceID: t.DeviceID, Status: t.Status, Err: t.Err,
 		Total: t.Total, Done: done, Files: t.Files, FilesDone: int(t.filesDone.Load()),
-		Current: t.Current, Speed: t.speed, ETA: eta,
+		Current: t.Current, Speed: t.speed, SpeedHistory: hist, ETA: eta,
 		Started: t.Started.UnixMilli(), Dest: t.Dest,
 		CanReveal: t.Reveal != "",
+		CanResume: t.Dir == "send" && (t.Status == "paused" || t.Status == "error") && len(t.items) > 0 && t.DeviceID != "",
 	}
 	if !t.Ended.IsZero() {
 		v.Ended = t.Ended.UnixMilli()
@@ -570,6 +601,65 @@ func (a *App) setAskConfirm(v bool) {
 	a.mu.Unlock()
 	_ = saveConfig(a.dataDir, cfg)
 	a.touch()
+}
+
+func (a *App) setMaxSpeed(mbps int) {
+	if mbps < 0 {
+		mbps = 0
+	}
+	if mbps > 1000 {
+		mbps = 1000
+	}
+	a.mu.Lock()
+	a.cfg.MaxSpeedMBps = mbps
+	cfg := a.cfg
+	a.mu.Unlock()
+	a.maxSpeedBytes.Store(int64(mbps) << 20)
+	_ = saveConfig(a.dataDir, cfg)
+	a.touch()
+}
+
+func (a *App) setMuteSound(v bool) {
+	a.mu.Lock()
+	a.cfg.MuteSound = v
+	cfg := a.cfg
+	a.mu.Unlock()
+	_ = saveConfig(a.dataDir, cfg)
+	a.touch()
+}
+
+// throttle limita el ancho de banda agregado entre todos los workers en vivo.
+func (a *App) throttle(ctx context.Context, n int) {
+	if n <= 0 {
+		return
+	}
+	bps := a.maxSpeedBytes.Load()
+	if bps <= 0 {
+		return
+	}
+	dur := time.Duration(int64(n) * int64(time.Second) / bps)
+	if dur <= 0 {
+		return
+	}
+	a.rateMu.Lock()
+	now := time.Now()
+	if a.rateNext.Before(now) {
+		a.rateNext = now
+	}
+	wait := a.rateNext.Sub(now)
+	a.rateNext = a.rateNext.Add(dur)
+	// Evitar acumulación excesiva si el límite cambia en vivo
+	if maxBurst := 500 * time.Millisecond; wait > maxBurst {
+		wait = maxBurst
+		a.rateNext = now.Add(maxBurst)
+	}
+	a.rateMu.Unlock()
+	if wait > 0 {
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+		}
+	}
 }
 
 func (a *App) setDest(path string) error {
