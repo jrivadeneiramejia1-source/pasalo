@@ -254,6 +254,7 @@ func TestV2AutoReconnectAfterSessionDrop(t *testing.T) {
 	rx, tx := newTestApp(t, "RX-AUTO"), newTestApp(t, "TX-AUTO")
 	rx.cfg.AskConfirm = false
 	rx.setReceiving(true)
+	tx.setMaxSpeed(8)
 	link(rx, tx)
 
 	src := t.TempDir()
@@ -280,6 +281,7 @@ func TestV2AutoReconnectAfterSessionDrop(t *testing.T) {
 	if s != nil {
 		rx.failRecv(s, "corte de red simulado")
 	}
+	tx.setMaxSpeed(0)
 
 	waitFor(t, "envío completado tras reconexión automática", func() bool {
 		st := transferStatus(tx, tr.ID)
