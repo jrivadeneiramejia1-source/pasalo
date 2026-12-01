@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -730,7 +731,7 @@ type chunkProgressReader struct {
 	r    io.Reader
 	t    *Transfer
 	a    *App
-	sent int64
+	sent atomic.Int64
 }
 
 func (p *chunkProgressReader) Read(b []byte) (int, error) {
@@ -742,7 +743,7 @@ func (p *chunkProgressReader) Read(b []byte) (int, error) {
 	}
 	n, err := p.r.Read(b)
 	if n > 0 {
-		p.sent += int64(n)
+		p.sent.Add(int64(n))
 		p.t.done.Add(int64(n))
 		p.a.touch()
 		if p.ctx != nil {
@@ -1176,7 +1177,7 @@ func (a *App) uploadOneChunk(ctx context.Context, client *http.Client, base, sid
 
 	resp, err := client.Do(req)
 	if err != nil {
-		t.done.Add(-pr.sent)
+		t.done.Add(-pr.sent.Swap(0))
 		return err
 	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
@@ -1186,13 +1187,13 @@ func (a *App) uploadOneChunk(ctx context.Context, client *http.Client, base, sid
 	case 200:
 		return nil
 	case 410:
-		t.done.Add(-pr.sent)
+		t.done.Add(-pr.sent.Swap(0))
 		return errPeerCanceled
 	case 422:
-		t.done.Add(-pr.sent)
+		t.done.Add(-pr.sent.Swap(0))
 		return errCorrupt
 	case 507:
-		t.done.Add(-pr.sent)
+		t.done.Add(-pr.sent.Swap(0))
 		var er errResp
 		_ = json.Unmarshal(raw, &er)
 		if er.Error != "" {
@@ -1200,7 +1201,7 @@ func (a *App) uploadOneChunk(ctx context.Context, client *http.Client, base, sid
 		}
 		return fatalSendError{"El disco del otro equipo se quedó sin espacio"}
 	default:
-		t.done.Add(-pr.sent)
+		t.done.Add(-pr.sent.Swap(0))
 		return fmt.Errorf("error subiendo bloque %d (%d)", cidx, resp.StatusCode)
 	}
 }

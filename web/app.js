@@ -16,6 +16,7 @@ const prevTransferState = new Map(); // para avisos sonoros al terminar
 let shownIncoming = "";
 let fileQuery = "";
 let dragDepth = 0;
+let sendMode = "code";
 
 /* ------------------------------------------------------------ utilidades */
 const nf = new Intl.NumberFormat("es-CO", { maximumFractionDigits: 1 });
@@ -368,27 +369,32 @@ function renderRemoteBar(el, mode) {
   const noPeers = r.state === "connected" && mode === "send" && !r.peersCount;
   el.className = "remote-bar" + (noPeers ? " is-warn" : r.state === "connected" ? " is-ok" : r.state === "needs_login" ? " is-warn" : "");
   if (r.state === "off") {
-    el.innerHTML = `<div class="grow"><b>Enviar / recibir entre Wi-Fi diferentes</b><span>Activa «Por Internet» en ambos computadores (sin instalar nada aparte).</span></div>
-      <button type="button" class="btn btn-primary btn-sm" data-rem="enable">${ic("globe")}Activar por Internet</button>`;
+    if (mode === "recv") {
+      el.innerHTML = `<div class="grow"><b>Misma cuenta (Mis equipos · opcional)</b><span>Vincula tus propios computadores para recibir sin código y a máxima velocidad.</span></div>
+        <button type="button" class="btn btn-ghost btn-sm" data-rem="enable">${ic("laptop")}Activar</button>`;
+    } else {
+      el.innerHTML = `<div class="grow"><b>Misma cuenta (Mis equipos · velocidad máxima)</b><span>Vincula tus propios PCs una sola vez para que aparezcan solos sin pedir código.</span></div>
+        <button type="button" class="btn btn-primary btn-sm" data-rem="enable">${ic("laptop")}Activar Mis equipos</button>`;
+    }
   } else if (r.state === "starting") {
-    el.innerHTML = `${ic("loader-circle", "spin")}<div class="grow"><b>Conectando por Internet…</b><span>Preparando túnel cifrado directo.</span></div>
+    el.innerHTML = `${ic("loader-circle", "spin")}<div class="grow"><b>Conectando Mis equipos…</b><span>Preparando túnel directo cifrado.</span></div>
       <button type="button" class="btn btn-quiet btn-sm" data-rem="disable">Cancelar</button>`;
   } else if (r.state === "needs_login") {
-    el.innerHTML = `<div class="grow"><b>Inicia sesión una vez para conectar por Internet</b><span>Usa la <b>misma cuenta gratuita</b> en los dos computadores.</span></div>
+    el.innerHTML = `<div class="grow"><b>Inicia sesión una vez (Mis equipos)</b><span>Usa la <b>misma cuenta gratuita</b> en tus propios computadores.</span></div>
       <button type="button" class="btn btn-primary btn-sm" data-rem="open-auth">${ic("external-link")}Iniciar sesión</button>`;
   } else if (r.state === "connected") {
     let info;
     if (mode === "recv") {
-      info = `Tu dirección por Internet: <span class="mono">${esc(r.ip || "")}</span>${r.account ? " · " + esc(r.account) : ""}`;
+      info = `IP Mis equipos: <span class="mono">${esc(r.ip || "")}</span>${r.account ? " · " + esc(r.account) : ""}`;
     } else if (!r.peersCount) {
-      info = `Aún no hay otro equipo vinculado a ${r.account ? "<b>" + esc(r.account) + "</b>" : "tu cuenta"}. En el otro PC activa «Por Internet» con la misma cuenta.`;
+      info = `Aún no hay otro equipo vinculado a ${r.account ? "<b>" + esc(r.account) + "</b>" : "tu cuenta"}. En el otro PC activa «Mis equipos» con la misma cuenta.`;
     } else {
       info = `Cuenta ${r.account ? "<b>" + esc(r.account) + "</b> · " : ""}${plural(r.peersCount, "equipo vinculado", "equipos vinculados")} (${r.onlinePeers || 0} en línea).`;
     }
-    el.innerHTML = `<div class="grow"><b>${noPeers ? "Falta vincular el otro computador" : "Conectado por Internet"}</b><span>${info}</span></div>` +
+    el.innerHTML = `<div class="grow"><b>${noPeers ? "Falta vincular tu otro equipo" : "Mis equipos conectado"}</b><span>${info}</span></div>` +
       (mode === "recv" && r.ip ? `<button type="button" class="btn btn-ghost btn-sm" data-copy="${esc(r.ip)}">${ic("copy")}Copiar IP</button>` : `<button type="button" class="btn btn-quiet btn-sm" data-open-settings>Ajustes</button>`);
   } else {
-    el.innerHTML = `<div class="grow"><b>No se pudo conectar por Internet</b><span>${esc(r.error || "Intenta de nuevo.")}</span></div>
+    el.innerHTML = `<div class="grow"><b>No se pudo conectar Mis equipos</b><span>${esc(r.error || "Intenta de nuevo.")}</span></div>
       <button type="button" class="btn btn-primary btn-sm" data-rem="enable">Reintentar</button>`;
   }
 }
@@ -486,12 +492,12 @@ function renderHome() {
 
   const r = st.remote || { state: "off" };
   const rb = $("#homeRemoteBtn");
-  setHidden(rb, r.state === "off");
+  setHidden(rb, false);
   rb.className = "ns-item ns-btn" + (r.state === "connected" ? " is-ok" : r.state === "needs_login" ? " is-warn" : "");
   setText($("#homeRemoteVal"),
     r.state === "connected" ? (r.ip || "Conectado") :
     r.state === "needs_login" ? "Iniciar sesión" :
-    r.state === "starting" ? "Conectando…" : "Opcional"
+    r.state === "starting" ? "Conectando…" : "Activar"
   );
   setText($("#homeRecvBadge"), st.receiving && st.code?.code ? "Código: " + st.code.code : "Genera tu código");
 
@@ -501,7 +507,20 @@ function renderHome() {
   setHidden(list, items.length === 0);
   reconcile(list, items, (t) => t.id, makeTransferRow, updateTransferRow);
   const ig = st.integration;
-  setHidden($("#installBanner"), !(ig.supported && !ig.installed && store.get("pasalo.hideInstall") !== "1"));
+  const wantUpdate = !!(ig.supported && ig.installed && ig.needsUpdate);
+  const wantInstall = !!(ig.supported && !ig.installed && store.get("pasalo.hideInstall") !== "1");
+  setHidden($("#installBanner"), !(wantUpdate || wantInstall));
+  if (wantUpdate) {
+    setText($("#installBannerTitle"), `Actualiza Pásalo instalado a v${st.version}`);
+    setText($("#installBannerDesc"), `La versión instalada en el menú Inicio sigue en ${ig.installedVersion ? "v" + ig.installedVersion : "una versión anterior"}. Pulsa Actualizar para reemplazarla sin desinstalar.`);
+    setText($("#installNow"), "Actualizar");
+    setHidden($("#installLater"), true);
+  } else if (wantInstall) {
+    setText($("#installBannerTitle"), "Instala Pásalo en este equipo");
+    $("#installBannerDesc").innerHTML = "Así podrás enviar con clic derecho en cualquier archivo (<i>Enviar con Pásalo</i> o <i>Enviar a → Pásalo</i>), anclarlo a la barra de tareas y desinstalarlo desde Windows.";
+    setText($("#installNow"), "Instalar");
+    setHidden($("#installLater"), false);
+  }
   $("#clearRecent").disabled = !items.some((t) => !isBusyStatus(t.status));
 }
 
@@ -608,17 +627,31 @@ function renderSend() {
   setHidden($("#btnRescan"), !!t);
   if (t) return renderSendPanel(t);
 
+  const r = st.remote || { state: "off" };
+  $$("#sendModeSeg .mode-tab").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.sendMode === sendMode)));
+  setHidden($("#sendAccDot"), r.state !== "connected");
+  setHidden($("#codeConnectBox"), sendMode !== "code");
+  setHidden($("#sendRemoteBar"), sendMode !== "account");
+  if (sendMode === "account") renderRemoteBar($("#sendRemoteBar"), "send");
+
   reconcile($("#deviceList"), st.devices, (d) => d.id, makeDevice, updateDevice);
   setHidden($("#noDevices"), st.devices.length > 0);
 
-  const r = st.remote || { state: "off" };
-  const showRem = r.state !== "off";
-  setHidden($("#sendRemoteBar"), !showRem);
-  if (showRem) renderRemoteBar($("#sendRemoteBar"), "send");
-
   if (st.devices.length === 0) {
-    setText($("#noDevicesTitle"), "Escribe el código del otro equipo arriba");
-    $("#noDevicesDesc").innerHTML = "No necesita tu cuenta ni iniciar sesión. Si ambos están en el mismo Wi-Fi, también aparecerá solo aquí.";
+    if (sendMode === "account") {
+      if (r.state === "connected") {
+        setText($("#noDevicesTitle"), r.peersCount ? "Esperando que el otro equipo abra «Recibir»" : "Vincula tu otro computador");
+        $("#noDevicesDesc").innerHTML = r.peersCount
+          ? "En tu otro PC abre Pásalo → <b>Recibir</b> con la misma cuenta y aparecerá aquí al instante."
+          : "En el otro equipo abre Pásalo → <b>Recibir</b> y activa <b>Misma cuenta (Mis equipos)</b> con tu misma cuenta.";
+      } else {
+        setText($("#noDevicesTitle"), "Activa «Mis equipos» arriba");
+        $("#noDevicesDesc").innerHTML = "Ideal para tus propios computadores: inicias sesión una sola vez y se encuentran solos sin escribir código.";
+      }
+    } else {
+      setText($("#noDevicesTitle"), "Escribe el código del otro equipo arriba");
+      $("#noDevicesDesc").innerHTML = "No necesita tu cuenta ni iniciar sesión. Si ambos están en el mismo Wi-Fi, también aparecerá solo aquí.";
+    }
   }
   const line = $("#scanLine");
   if (!st.discoveryOk && r.state !== "connected") {
@@ -713,9 +746,8 @@ function renderReceive() {
     html += labels.map((l) => `<button type="button" class="chip-ip mono" data-copy="${esc(l)}" title="Solo funciona si ambos equipos están en el mismo Wi-Fi">${ic("copy")}Solo mismo Wi-Fi: ${esc(l)}</button>`).join("");
     ips.innerHTML = html || '<span class="faint">Sin conexión a una red</span>';
   }
-  const showRem = (st.remote?.state || "off") !== "off";
-  setHidden($("#rxRemoteBar"), !showRem);
-  if (showRem) renderRemoteBar($("#rxRemoteBar"), "recv");
+  setHidden($("#rxRemoteBar"), false);
+  renderRemoteBar($("#rxRemoteBar"), "recv");
   setText($("#destPath"), st.dest);
   setHidden($("#destFree"), !st.destFree);
   if (st.destFree) setText($("#destFreeText"), "Espacio libre en este disco: " + fmtBytes(st.destFree));
@@ -814,6 +846,13 @@ function renderSettings() {
     setHidden($("#setWin"), !ig.supported);
     setHidden($("#setNotInstalled"), ig.installed);
     setHidden($("#setInstalled"), !ig.installed);
+    if (ig.installed) {
+      setText($("#setInstVer"), ig.installedVersion ? `Instalado · v${ig.installedVersion}` : "Instalado");
+      setHidden($("#setUpdateNow"), !ig.needsUpdate);
+      if (ig.needsUpdate) {
+        $("#setUpdateNow").innerHTML = `${ic("refresh-cw")}Actualizar copia instalada a v${esc(st.version)}`;
+      }
+    }
     const sh = ig.share || {};
     setHidden($("#shareBox"), !sh.supported);
     setHidden($("#shareOff"), !!sh.registered);
@@ -976,6 +1015,14 @@ function bind() {
     }, 900);
   };
 
+  // Selector de modo en Enviar: Sin cuenta (Código) vs Misma cuenta (Mis equipos)
+  $("#sendModeSeg").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-send-mode]");
+    if (!b || b.dataset.sendMode === sendMode) return;
+    sendMode = b.dataset.sendMode;
+    renderSend();
+  });
+
   // Conectar por código P2P directo (sin cuentas)
   const connectCode = async () => {
     const v = $("#codeInput").value.trim();
@@ -1098,14 +1145,23 @@ function bind() {
   const saveName = async () => { const r = await act("settings", { name: $("#setName").value }); if (r) toast("Nombre guardado.", "ok"); };
   $("#setNameSave").onclick = saveName;
   $("#setName").addEventListener("keydown", (e) => { if (e.key === "Enter") saveName(); });
-  const install = async (btn) => {
+  const install = async (btn, isUpdate = false) => {
     btn.disabled = true;
     const r = await act("integration", { action: "install" });
     btn.disabled = false;
-    if (r) toast("Listo. Ya aparece en el clic derecho y en el menú Inicio.", "ok", 6000);
+    if (r) {
+      toast(
+        isUpdate
+          ? `Listo. Pásalo instalado se actualizó a v${st?.version || ""}.`
+          : "Listo. Ya aparece en clic derecho, menú Inicio y Aplicaciones instaladas.",
+        "ok",
+        6000
+      );
+    }
   };
-  $("#installNow").onclick = (e) => install(e.currentTarget);
-  $("#setInstall").onclick = (e) => install(e.currentTarget);
+  $("#installNow").onclick = (e) => install(e.currentTarget, !!(st?.integration?.installed && st?.integration?.needsUpdate));
+  $("#setInstall").onclick = (e) => install(e.currentTarget, false);
+  $("#setUpdateNow").onclick = (e) => install(e.currentTarget, true);
   $("#installLater").onclick = () => { store.set("pasalo.hideInstall", "1"); render(); };
   const shareInstall = async () => {
     setHidden($("#shareMsg"), true);
@@ -1122,7 +1178,11 @@ function bind() {
   $("#shareDevRetry").onclick = shareInstall;
   $("#shareDevOpen").onclick = () => act("integration", { action: "devsettings" });
   $("#shareRemove").onclick = async () => { if (await act("integration", { action: "share-uninstall" })) toast("Se quitó de Compartir.", "ok"); };
-  $("#setUninstall").onclick = async () => { if (await act("integration", { action: "uninstall" })) toast("Se quitó la integración con Windows.", "ok"); };
+  $("#setUninstall").onclick = async () => {
+    if (await act("integration", { action: "uninstall" })) {
+      toast("Pásalo se desinstaló (Inicio, clic derecho y Aplicaciones instaladas). Al cerrar esta ventana se limpiará la carpeta instalada.", "ok", 7000);
+    }
+  };
 
   // atajos de teclado (Escape, Ctrl+V pegar archivos, Ctrl+O abrir archivos)
   document.addEventListener("keydown", (e) => {

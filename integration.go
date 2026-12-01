@@ -1,16 +1,48 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
 
 // IntegrationView describe si Pásalo está instalado en este equipo
-// (acceso directo, "Enviar a" y clic derecho).
+// (acceso directo, "Enviar a", clic derecho y Aplicaciones instaladas).
 type IntegrationView struct {
-	Supported bool      `json:"supported"`
-	Installed bool      `json:"installed"`
-	Dir       string    `json:"dir"`
-	Exe       string    `json:"exe"`
-	Running   string    `json:"running"`
-	Share     ShareView `json:"share"`
+	Supported        bool      `json:"supported"`
+	Installed        bool      `json:"installed"`
+	InstalledVersion string    `json:"installedVersion,omitempty"`
+	NeedsUpdate      bool      `json:"needsUpdate,omitempty"`
+	Dir              string    `json:"dir"`
+	Exe              string    `json:"exe"`
+	Running          string    `json:"running"`
+	Share            ShareView `json:"share"`
+}
+
+// compareSemver compara versiones tipo "2.3.0" vs "2.2.0" (>0 si a > b, <0 si a < b, 0 si iguales).
+func compareSemver(a, b string) int {
+	parse := func(s string) [3]int {
+		s = strings.TrimPrefix(strings.TrimSpace(s), "v")
+		if i := strings.IndexAny(s, "-+"); i >= 0 {
+			s = s[:i]
+		}
+		parts := strings.Split(s, ".")
+		var out [3]int
+		for i := 0; i < 3 && i < len(parts); i++ {
+			out[i], _ = strconv.Atoi(parts[i])
+		}
+		return out
+	}
+	pa, pb := parse(a), parse(b)
+	for i := 0; i < 3; i++ {
+		if pa[i] > pb[i] {
+			return 1
+		}
+		if pa[i] < pb[i] {
+			return -1
+		}
+	}
+	return 0
 }
 
 // ShareView describe el estado del botón «Compartir» de Windows.

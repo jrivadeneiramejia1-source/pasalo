@@ -3,7 +3,7 @@
 # Necesita Go instalado (https://go.dev/dl/).
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
-$version = if ($env:VERSION) { $env:VERSION } else { '2.2.0' }
+$version = if ($env:VERSION) { $env:VERSION } else { '2.3.0' }
 New-Item -ItemType Directory -Force dist | Out-Null
 # Receptor del boton Compartir (C#). Si no hay dotnet se usa el ya compilado en sharepkg\.
 if (Get-Command dotnet -ErrorAction SilentlyContinue) {

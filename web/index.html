@@ -78,8 +78,9 @@ try {
           <span class="ns-k">Wi-Fi local</span>
           <span class="mono ns-v" id="homeLocalIp">—</span>
         </div>
-        <button type="button" class="ns-item ns-btn" id="homeRemoteBtn" hidden>
-          <svg class="ic"><use href="icons.svg#i-globe"/></svg>
+        <span class="ns-sep" aria-hidden="true"></span>
+        <button type="button" class="ns-item ns-btn" id="homeRemoteBtn" title="Conecta tus propios computadores con tu misma cuenta para no escribir código">
+          <svg class="ic"><use href="icons.svg#i-laptop"/></svg>
           <span class="ns-k">Mis equipos</span>
           <b class="ns-v" id="homeRemoteVal">Opcional</b>
         </button>
@@ -92,7 +93,7 @@ try {
             <span class="kbd-pill">Ctrl+O · Ctrl+V</span>
           </div>
           <h2>Enviar</h2>
-          <p>Elige, arrastra o pega archivos y conéctate al otro PC con un código corto.</p>
+          <p>Elige, arrastra o pega archivos y envíalos por código P2P o a tus equipos vinculados.</p>
           <span class="go">Elegir archivos <svg class="ic"><use href="icons.svg#i-arrow-right"/></svg></span>
         </button>
         <button type="button" class="action action-recv" id="goRecv">
@@ -101,7 +102,7 @@ try {
             <span class="kbd-pill" id="homeRecvBadge">Genera tu código</span>
           </div>
           <h2>Recibir</h2>
-          <p>Obtén un código corto al instante para recibir desde cualquier Wi-Fi sin cuentas.</p>
+          <p>Obtén un código corto al instante sin cuentas, o recibe desde tus propios equipos.</p>
           <span class="go">Obtener código <svg class="ic"><use href="icons.svg#i-arrow-right"/></svg></span>
         </button>
       </div>
@@ -109,8 +110,8 @@ try {
       <div class="banner" id="installBanner" hidden>
         <span class="badge-ic"><svg class="ic"><use href="icons.svg#i-shield-check"/></svg></span>
         <div class="txt">
-          <b>Instala Pásalo en este equipo</b>
-          <span>Así podrás enviar con clic derecho en cualquier archivo (<i>Enviar con Pásalo</i> o <i>Enviar a → Pásalo</i>) y anclarlo a la barra de tareas.</span>
+          <b id="installBannerTitle">Instala Pásalo en este equipo</b>
+          <span id="installBannerDesc">Así podrás enviar con clic derecho en cualquier archivo (<i>Enviar con Pásalo</i> o <i>Enviar a → Pásalo</i>), anclarlo a la barra de tareas y desinstalarlo desde Windows.</span>
         </div>
         <button type="button" class="btn btn-quiet btn-sm" id="installLater">Ahora no</button>
         <button type="button" class="btn btn-primary btn-sm" id="installNow">Instalar</button>
@@ -179,6 +180,15 @@ try {
           </div>
 
           <div id="devicesPanel">
+            <div class="mode-tabs" id="sendModeSeg" role="tablist" aria-label="Cómo conectar al otro equipo">
+              <button type="button" class="mode-tab" role="tab" data-send-mode="code" aria-selected="true">
+                <svg class="ic"><use href="icons.svg#i-globe"/></svg>Sin cuenta (Código)
+              </button>
+              <button type="button" class="mode-tab" role="tab" data-send-mode="account" aria-selected="false">
+                <svg class="ic"><use href="icons.svg#i-laptop"/></svg>Misma cuenta (Mis equipos)<span class="mode-dot" id="sendAccDot" hidden></span>
+              </button>
+            </div>
+
             <div class="code-connect" id="codeConnectBox">
               <div class="cc-head">
                 <svg class="ic"><use href="icons.svg#i-globe"/></svg>
@@ -191,6 +201,8 @@ try {
               </div>
             </div>
 
+            <div class="remote-bar" id="sendRemoteBar" hidden></div>
+
             <div class="devices" id="deviceList"></div>
 
             <div class="empty compact-empty" id="noDevices">
@@ -199,15 +211,13 @@ try {
               <p id="noDevicesDesc">No necesita tu cuenta ni iniciar sesión. Si ambos están en el mismo Wi-Fi, también aparecerá solo aquí.</p>
             </div>
 
-            <div class="remote-bar" id="sendRemoteBar" hidden></div>
-
             <details class="manual" id="manual">
-              <summary><svg class="ic"><use href="icons.svg#i-link"/></svg>Otras opciones: conectar por IP o «Mis equipos»</summary>
+              <summary><svg class="ic"><use href="icons.svg#i-link"/></svg>Conectar manualmente por IP o nombre</summary>
               <div class="line">
                 <input class="field mono" id="manualAddr" placeholder="Ej. 192.168.1.25 o 100.x.y.z" autocomplete="off" spellcheck="false">
                 <button type="button" class="btn btn-ghost" id="manualGo">Conectar</button>
               </div>
-              <p class="hint">También puedes vincular tus propios computadores permanentemente desde <b>Ajustes → Mis propios equipos</b>.</p>
+              <p class="hint">Puedes usar ambos modos al mismo tiempo: <b>Código P2P</b> con cualquier persona y <b>Misma cuenta</b> con tus propios equipos.</p>
             </details>
           </div>
 
@@ -468,16 +478,20 @@ try {
     <div class="set-sec" id="setWin">
       <h3>En este Windows</h3>
       <div id="setNotInstalled">
-        <p class="muted">Agrega Pásalo al clic derecho, a <i>Enviar a</i> y al menú Inicio (desde ahí lo puedes anclar a la barra de tareas). No pide permisos de administrador.</p>
+        <p class="muted">Agrega Pásalo al clic derecho, a <i>Enviar a</i>, al menú Inicio y a <b>Aplicaciones instaladas</b> de Windows (para poder desinstalarlo desde ahí). No pide permisos de administrador.</p>
         <div class="line" style="margin-top:12px"><button type="button" class="btn btn-primary" id="setInstall"><svg class="ic"><use href="icons.svg#i-shield-check"/></svg>Instalar en este equipo</button></div>
       </div>
       <div id="setInstalled" hidden>
-        <div class="ok-line"><svg class="ic"><use href="icons.svg#i-circle-check"/></svg>Instalado</div>
+        <div class="ok-line"><svg class="ic"><use href="icons.svg#i-circle-check"/></svg><span id="setInstVer">Instalado</span></div>
         <ol class="steps">
           <li>Clic derecho en un archivo → <b>Enviar con Pásalo</b>. En Windows 11: <b>Mostrar más opciones</b> primero. Con muchos archivos usa <b>Enviar a → Pásalo</b>.</li>
           <li>Para anclarlo: busca <b>Pásalo</b> en Inicio → clic derecho → <b>Anclar a la barra de tareas</b>.</li>
+          <li>Para desinstalarlo: puedes hacerlo con el botón de abajo o desde <b>Configuración → Aplicaciones instaladas</b> de Windows.</li>
         </ol>
-        <div class="line" style="margin-top:14px"><button type="button" class="btn btn-danger btn-sm" id="setUninstall">Quitar del clic derecho y del menú Inicio</button></div>
+        <div class="line" style="margin-top:14px;flex-wrap:wrap">
+          <button type="button" class="btn btn-primary btn-sm" id="setUpdateNow" hidden><svg class="ic"><use href="icons.svg#i-refresh-cw"/></svg>Actualizar copia instalada</button>
+          <button type="button" class="btn btn-danger btn-sm" id="setUninstall">Desinstalar de este equipo</button>
+        </div>
       </div>
 
       <div class="share-box" id="shareBox" hidden>

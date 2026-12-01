@@ -23,7 +23,7 @@ jobs:
       - name: Compilar para Windows
         run: |
           mkdir -p dist
-          VER="2.2.0"
+          VER="2.3.0"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
           fi
@@ -43,18 +43,18 @@ jobs:
             gh release upload "${TAG}" dist/Pasalo.exe --clobber
           else
             gh release create "${TAG}" dist/Pasalo.exe \
-              --title "Pásalo ${TAG} — Envío por Código P2P entre cualquier Wi-Fi SIN CUENTAS" \
+              --title "Pásalo ${TAG} — Modo dual (Sin cuenta + Misma cuenta), actualización automática y desinstalación en Windows" \
               --notes-file - <<'NOTES'
           ## Pásalo (Windows 64 bits)
 
-          Descarga **`Pasalo.exe`** abajo y ábrelo directamente en Windows (un solo archivo, sin instalador, sin cuentas y sin permisos de administrador).
+          Descarga **`Pasalo.exe`** abajo y ábrelo directamente en Windows (un solo archivo, sin permisos de administrador). Si ya tenías una versión anterior instalada, **se actualiza sola al abrir el nuevo `Pasalo.exe`** sin necesidad de desinstalar antes.
 
-          ### Novedades principales en v2.2.0
-          - **Envío entre Wi-Fi diferentes y ciudades SIN CUENTAS ni inicios de sesión (Código P2P WebRTC integrado):**
-            1. Quien recibe abre **Recibir** → Pásalo genera un código corto al instante (ej. `482-sol-mar`).
-            2. Lo pasa por WhatsApp a la otra persona (no hay que compartir Google, ni Tailscale, ni contraseñas).
-            3. Quien envía escribe el código en **Enviar → Conectar** y se abre un túnel **P2P directo cifrado** (WebRTC + yamux + TLS) por el que viajan archivos y carpetas de **+2 TB** con pausa, reanudación, verificación SHA-256 por bloque y límite de velocidad en vivo.
-          - **Mis propios equipos (Tailscale opcional):** sigue disponible en *Ajustes* por si quieres tener tus propios computadores vinculados siempre sin escribir código.
-          - Incluye toda la interfaz v2.1: tema Claro/Oscuro, arrastrar y soltar, pegar nativo (`Ctrl+V` hasta +2 TB), gráfica de velocidad en vivo, pausa/reanudar y botón *Compartir* de Windows.
+          ### Novedades principales en v2.3.0
+          - **Los dos modos juntos y a un clic en Enviar y Recibir:**
+            - **Sin cuenta (Código P2P):** ideal para enviar a otras personas en cualquier Wi-Fi sin compartir cuentas (ej. `482-sol-mar`).
+            - **Misma cuenta (Mis equipos / Tailscale):** visible directamente en *Enviar*, *Recibir* e *Inicio* para tus propios computadores (sin pedir código y a máxima velocidad directa).
+          - **Actualización automática sin desinstalar:** al abrir un `Pasalo.exe` más nuevo, cierra limpiamente la versión anterior que estuviera abierta, actualiza automáticamente la copia instalada en el Menú Inicio / Barra de tareas / clic derecho y arranca directamente en la versión nueva.
+          - **Desinstalación limpia desde Windows:** Pásalo ahora se registra en **Configuración → Aplicaciones instaladas** de Windows (sin pedir administrador) y elimina por completo los accesos directos, el clic derecho, el botón *Compartir* y la carpeta instalada (`%LocalAppData%\Programs\Pasalo`).
+          - **Corrección de concurrencia:** solucionada una condición de carrera en el contador de progreso durante cancelaciones de envíos por bloques.
           NOTES
           fi

@@ -35,7 +35,7 @@ func preloadLoader(dir string) {
 
 // runNativeWindow abre la ventana de la app con WebView2 (el motor de Edge que ya
 // trae Windows 10/11). Devuelve false si no se pudo, para usar el plan B.
-func runNativeWindow(a *App, url string) (shown bool) {
+func runNativeWindow(a *App, url string, quit <-chan struct{}) (shown bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("ventana: %v", r)
@@ -78,6 +78,15 @@ func runNativeWindow(a *App, url string) (shown bool) {
 	a.mu.Lock()
 	a.win = &winHandle{hwnd: hwnd}
 	a.mu.Unlock()
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-quit:
+			wv.Terminate()
+		case <-done:
+		}
+	}()
 	wv.Navigate(url)
 	go uiWatchdog(a, url)
 	wv.Run()

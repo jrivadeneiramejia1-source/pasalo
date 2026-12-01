@@ -74,6 +74,10 @@ func (u *UIServer) serve(ln net.Listener) {
 		writeJSON(w, 200, map[string]any{"app": "pasalo", "pid": os.Getpid(), "version": version})
 	})
 	local("POST /api/open", u.openFromOutside)
+	local("POST /api/replace", func(w http.ResponseWriter, r *http.Request) {
+		ok(w)
+		u.requestQuit()
+	})
 	api("GET /api/state", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, u.app.snapshot()) })
 	api("GET /api/events", u.events)
 	api("POST /api/files/pick", u.pickFiles)
@@ -103,11 +107,7 @@ func (u *UIServer) serve(ln net.Listener) {
 	api("POST /api/code/rotate", u.codeRotate)
 	api("POST /api/quit", func(w http.ResponseWriter, r *http.Request) {
 		ok(w)
-		select {
-		case <-u.quit:
-		default:
-			close(u.quit)
-		}
+		u.requestQuit()
 	})
 
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
@@ -116,6 +116,14 @@ func (u *UIServer) serve(ln net.Listener) {
 			log.Printf("servidor de interfaz: %v", err)
 		}
 	}()
+}
+
+func (u *UIServer) requestQuit() {
+	select {
+	case <-u.quit:
+	default:
+		close(u.quit)
+	}
 }
 
 func ok(w http.ResponseWriter) { writeJSON(w, 200, map[string]bool{"ok": true}) }

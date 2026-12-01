@@ -146,3 +146,15 @@ func (w *winHandle) Attention() {
 func hideWindowAttr() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 }
+
+func terminateProcessByPID(pid int) {
+	if pid <= 0 || pid == os.Getpid() {
+		return
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, uint32(pid))
+	if err != nil {
+		return
+	}
+	defer windows.CloseHandle(h)
+	_ = windows.TerminateProcess(h, 0)
+}
