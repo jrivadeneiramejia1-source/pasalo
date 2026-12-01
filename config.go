@@ -11,10 +11,11 @@ import (
 
 // Config se guarda en la carpeta de datos del usuario (%AppData%\Pasalo).
 type Config struct {
-	DeviceID   string `json:"deviceId"`
-	DeviceName string `json:"deviceName"`
-	DestDir    string `json:"destDir"`
-	AskConfirm bool   `json:"askConfirm"`
+	DeviceID      string `json:"deviceId"`
+	DeviceName    string `json:"deviceName"`
+	DestDir       string `json:"destDir"`
+	AskConfirm    bool   `json:"askConfirm"`
+	RemoteEnabled bool   `json:"remoteEnabled,omitempty"`
 }
 
 func randomID(n int) string {

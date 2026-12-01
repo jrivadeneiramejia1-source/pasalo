@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -383,6 +385,111 @@ func TestSnapshotListsAreNeverNull(t *testing.T) {
 		if strings.Contains(string(b), field) {
 			t.Fatalf("la interfaz espera listas vacías, no null: %s", field)
 		}
+	}
+}
+
+func TestDuplicateUploadIsRejected(t *testing.T) {
+	rx := newTestApp(t, "RX")
+	rx.cfg.AskConfirm = false
+	rx.setReceiving(true)
+	client := rx.peerClient(rx.fp)
+	defer client.CloseIdleConnections()
+	base := fmt.Sprintf("https://127.0.0.1:%d", rx.peerPort)
+
+	body, _ := json.Marshal(offerReq{
+		From:  peerInfo{Name: "TX"},
+		Files: []offerFile{{Name: "dup.txt", Size: 4}},
+	})
+	resp, err := client.Post(base+"/v1/offer", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var or offerResp
+	_ = json.NewDecoder(resp.Body).Decode(&or)
+	resp.Body.Close()
+
+	put := func() int {
+		req, _ := http.NewRequest("PUT", base+"/v1/upload/"+or.Session+"/0", bytes.NewReader([]byte("hola")))
+		req.ContentLength = 4
+		r, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		return r.StatusCode
+	}
+	if code := put(); code != 200 {
+		t.Fatalf("primera subida = %d, esperaba 200", code)
+	}
+	if code := put(); code != 409 {
+		t.Fatalf("subida duplicada = %d, esperaba 409", code)
+	}
+}
+
+func TestConcurrentFolderOffersDoNotCollide(t *testing.T) {
+	rx := newTestApp(t, "RX")
+	rx.cfg.AskConfirm = false
+	rx.setReceiving(true)
+	client := rx.peerClient(rx.fp)
+	defer client.CloseIdleConnections()
+	base := fmt.Sprintf("https://127.0.0.1:%d", rx.peerPort)
+
+	makeOffer := func() string {
+		body, _ := json.Marshal(offerReq{
+			From:  peerInfo{Name: "TX"},
+			Files: []offerFile{{Name: "Fotos/a.txt", Size: 2}},
+		})
+		resp, err := client.Post(base+"/v1/offer", "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var or offerResp
+		_ = json.NewDecoder(resp.Body).Decode(&or)
+		resp.Body.Close()
+		return or.Session
+	}
+	s1 := makeOffer()
+	s2 := makeOffer()
+	p1, _ := rx.session(s1).targetPath(0)
+	p2, _ := rx.session(s2).targetPath(0)
+	if p1 == p2 {
+		t.Fatalf("dos sesiones simultáneas colisionaron en la misma carpeta: %s", p1)
+	}
+}
+
+func TestConcurrentStartSendAllowsOnlyOne(t *testing.T) {
+	rx, tx := newTestApp(t, "RX"), newTestApp(t, "TX")
+	rx.cfg.AskConfirm = true
+	rx.setReceiving(true)
+	link(rx, tx)
+	src := t.TempDir()
+	write(t, filepath.Join(src, "a.txt"), 10, 1)
+	tx.addPaths([]string{filepath.Join(src, "a.txt")})
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := tx.startSend(rx.cfg.DeviceID)
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	okCount := 0
+	for err := range errs {
+		if err == nil {
+			okCount++
+		}
+	}
+	if okCount != 1 {
+		t.Fatalf("esperaba exactamente 1 envío aceptado en concurrencia, hubo %d", okCount)
+	}
+	// cancelar el envío que quedó esperando confirmación
+	for _, tr := range tx.snapshot().Transfers {
+		tx.cancelTransfer(tr.ID)
 	}
 }
 

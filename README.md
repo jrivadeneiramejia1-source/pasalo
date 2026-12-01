@@ -1,14 +1,20 @@
 # Pásalo
 
-Pasa archivos y carpetas de un computador Windows a otro por la misma red (Wi-Fi o cable).
-Sin Bluetooth, sin cuentas, sin internet y sin servidor: los archivos van directo de un equipo al otro
-y se guardan en la carpeta que elijas. La app no guarda copias.
+Pasa archivos y carpetas (incluso de más de 2 TB) de un computador Windows a otro:
+- **En el mismo Wi-Fi o cable:** sin cuentas, sin internet y sin servidor.
+- **En distintos Wi-Fi o ciudades (ej. Bogotá ↔ Riohacha):** activa **Conexión por Internet** dentro del mismo Pásalo (trae **Tailscale integrado**; no hay que instalar ningún otro programa). Los archivos van cifrados de computador a computador y se reanudan solos si se corta la conexión.
 
 ## Cómo se usa
 
-**Equipo que recibe:** abrir Pásalo → **Recibir** → (elegir la carpeta si no es la de siempre) → esperar.
-**Equipo que envía:** abrir Pásalo → **Enviar** → elegir archivos o carpetas → tocar el equipo en la lista.
-El que recibe pulsa **Aceptar** (se puede quitar en *Preguntarme antes de recibir*).
+**En la misma red (Wi-Fi o cable):**
+- **Equipo que recibe:** abrir Pásalo → **Recibir** → elegir carpeta → esperar.
+- **Equipo que envía:** abrir Pásalo → **Enviar** → elegir archivos o carpetas → tocar el equipo en la lista.
+- El que recibe pulsa **Aceptar** (se puede quitar en *Preguntarme antes de recibir*).
+
+**Entre ciudades o distintos Wi-Fi (sin instalar nada aparte):**
+1. En **ambos computadores**, abrir Pásalo y pulsar **Activar por Internet** (en *Enviar*, *Recibir* o *Ajustes*).
+2. La primera vez, pulsar **Iniciar sesión** y entrar con la **misma cuenta gratuita** (Google, Microsoft, Apple o GitHub) en ambos equipos.
+3. Listo: el equipo en modo **Recibir** aparecerá automáticamente en la lista con la etiqueta **Por Internet** (o puedes pegar su dirección `100.x.y.z`).
 
 **Desde el Explorador de archivos:** en **Ajustes → Instalar en este equipo** (o el botón del inicio). Después:
 
@@ -32,25 +38,26 @@ Registrar un paquete sin firmar exige el Modo de programador; no se instala nada
 Para quitarlo: *Quitar de Compartir* en Ajustes.
 
 Si no aparece el otro equipo: escribir su dirección en *¿No aparece? Conéctalo con su dirección*
-(se ve en la pantalla Recibir del otro equipo).
+(se ve en la pantalla Recibir del otro equipo, tanto LAN `192.168.x.x` como Internet `100.x.y.z`).
 
 ## Primer uso en Windows
 
 - **SmartScreen** ("Windows protegió su PC"): el programa no está firmado digitalmente. *Más información → Ejecutar de todas formas*.
 - **Firewall**: la primera vez Windows pide permiso de red. Marcar **Redes privadas** y *Permitir acceso*;
-  sin eso este equipo puede enviar, pero no recibir.
+  sin eso este equipo puede enviar, pero no recibir en red local.
 - Usa **WebView2** (viene con Windows 10/11 actualizado). Si falta, abre la interfaz con Edge o Chrome.
 
 ## Cómo funciona
 
 | Qué | Detalle |
 |---|---|
-| Búsqueda de equipos | UDP en la red local, puerto 47625. Solo anuncia el equipo mientras está en modo **Recibir**; solo busca mientras la pantalla **Enviar** está abierta. |
-| Transferencia | HTTPS (TLS 1.2+) en el puerto TCP 47625 (o el siguiente libre hasta 47634), certificado propio por equipo. Se compara la huella anunciada en la búsqueda. |
-| Seguridad al recibir | Solo acepta si está en modo **Recibir**; por defecto pide confirmación; ignora rutas con `..`, nombres reservados de Windows y nunca pisa archivos (agrega ` (1)`). |
+| Búsqueda local | UDP en la red local, puerto 47625. Solo anuncia el equipo mientras está en modo **Recibir**; solo busca mientras la pantalla **Enviar** está abierta. |
+| Conexión por Internet | Motor **Tailscale (`tsnet`) embebido** dentro de `Pasalo.exe` (WireGuard P2P en espacio de usuario, sin permisos de administrador ni programas externos). Descubre automáticamente tus equipos remotos en modo **Recibir** y siempre prefiere Wi-Fi local si están en la misma red. |
+| Transferencia (>2 TB) | HTTPS (TLS 1.2+) en puerto TCP 47625 (hasta 47634) con certificado propio verificado por huella SHA-256. Protocolo v2 por **bloques de 8 MiB en paralelo (4 hilos)**, verificación **SHA-256 por cada bloque**, **reanudación persistente** tras cortes o reinicios, reconexión automática, chequeo de espacio libre en disco y prevención de suspensión de Windows (`SetThreadExecutionState`). |
+| Seguridad al recibir | Solo acepta si está en modo **Recibir**; por defecto pide confirmación (auto-aprueba reanudaciones de transferencias ya aceptadas); ignora rutas con `..`, nombres reservados de Windows y nunca pisa archivos (agrega ` (1)`). |
 | Interfaz | Página local en `127.0.0.1:47611` con token; la ventana es WebView2. Nada de la interfaz sale del equipo. |
 | Una sola ventana | Si ya está abierto, el clic derecho y *Compartir* le mandan los archivos a esa ventana (`/api/open` en el puerto local, sin token pero sin aceptar peticiones de páginas web). |
-| Datos | `%AppData%\Pasalo` (nombre del equipo, carpeta de destino, certificado, registro `pasalo.log`). |
+| Datos | `%AppData%\Pasalo` (ajustes, certificado, registro `pasalo.log`, estado de reanudación `resume/` y estado remoto `remote/`). |
 
 ## Compilar
 
@@ -59,7 +66,7 @@ si tienes el SDK de .NET, `build` lo recompila. Desde PowerShell 7: `pwsh -File 
 o, en Linux/macOS/WSL: `./build.sh`. Resultado: `dist/Pasalo.exe` (un solo archivo, sin instalador).
 
 ```bash
-go test -race ./...          # pruebas de envío, recepción, cancelación, descubrimiento y seguridad
+go test -race ./...          # pruebas de envío, bloques, reanudación, corrupción, descubrimiento y seguridad
 go run . --no-window         # modo prueba: imprime la dirección y el token de la interfaz
 ```
 
@@ -69,21 +76,25 @@ regenera `winres/icon.ico` y ejecuta `go run github.com/tc-hib/go-winres@latest 
 ## Estructura
 
 ```
-main.go          arranque, una sola copia, puertos
+main.go            arranque, una sola copia, puertos y ciclo de vida remoto
+app.go             estado de la aplicación, espacio libre y control de suspensión
+peer.go            protocolo entre equipos (TLS, oferta, recepción/envío v1/v2)
+transfer_v2.go     motor >2 TB: bloques 8 MiB paralelos, SHA-256, reanudación y reconexión
+remote.go          Tailscale embebido (tsnet), login en navegador y descubrimiento remoto
+discovery.go       búsqueda de equipos por UDP, IP manual y coordinación remota
+ui.go              servidor local de la interfaz (API + eventos SSE)
+disk_*.go, sleep_*.go
+                   espacio libre en disco y prevención de suspensión en Windows
 share.go, share_*.go  registro del botón Compartir de Windows
-share/           receptor de Compartir (C#, .NET Framework 4.8, un archivo de 9 KB)
-sharepkg/        manifiesto y receptor ya compilado que se instalan al activar Compartir
-app.go           estado de la aplicación y lo que ve la interfaz
-peer.go          protocolo entre equipos (recibir y enviar)
-discovery.go     búsqueda de equipos por UDP y por dirección IP
-ui.go            servidor local de la interfaz (API + eventos)
+share/             receptor de Compartir (C#, .NET Framework 4.8)
+sharepkg/          manifiesto y receptor ya compilado que se instalan al activar Compartir
 window_windows.go, platform_windows.go, integration_windows.go
-                 ventana WebView2, plan B con Edge, instalación en Windows
-web/             interfaz (HTML, CSS, JS, tipografía e iconos, sin internet)
+                   ventana WebView2, plan B con Edge, instalación en Windows
+web/               interfaz (HTML, CSS, JS, tipografía e iconos, sin internet)
 ```
 
 ## Límites conocidos
 
 - Arrastrar archivos a la ventana todavía no está; se eligen con los botones o con el clic derecho.
-- Si se corta la conexión, el archivo se vuelve a enviar desde el principio (no reanuda).
 - El botón *Compartir* necesita el Modo de programador de Windows (paquete sin firmar) y que Pásalo esté instalado en este equipo.
+- Para el modo **Por Internet**, ambos equipos deben iniciar sesión una sola vez con la misma cuenta gratuita de Tailscale (o compartir el equipo desde el panel de Tailscale).

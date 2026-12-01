@@ -64,8 +64,22 @@ func (a *App) startDiscovery(port int, extra string) {
 }
 
 func (d *Discovery) targets() []*net.UDPAddr {
-	out := append([]*net.UDPAddr(nil), d.extra...)
-	out = append(out, &net.UDPAddr{IP: net.IPv4bcast, Port: d.port})
+	var out []*net.UDPAddr
+	seen := map[string]bool{}
+	add := func(ua *net.UDPAddr) {
+		if ua == nil {
+			return
+		}
+		k := ua.String()
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, ua)
+		}
+	}
+	for _, ua := range d.extra {
+		add(ua)
+	}
+	add(&net.UDPAddr{IP: net.IPv4bcast, Port: d.port})
 	ifs, err := net.Interfaces()
 	if err != nil {
 		return out
@@ -88,7 +102,7 @@ func (d *Discovery) targets() []*net.UDPAddr {
 			for i := range ip {
 				bc[i] = ip[i] | ^ipn.Mask[i]
 			}
-			out = append(out, &net.UDPAddr{IP: bc, Port: d.port})
+			add(&net.UDPAddr{IP: bc, Port: d.port})
 		}
 	}
 	return out
@@ -129,7 +143,7 @@ func (d *Discovery) readLoop() {
 		a := d.app
 		a.mu.Lock()
 		self := a.cfg.DeviceID
-		receiving := a.receiving
+		receiving := a.receiving && a.peerPort > 0
 		a.mu.Unlock()
 		if b.ID == self {
 			continue
@@ -144,7 +158,7 @@ func (d *Discovery) readLoop() {
 				d.send(d.selfBeacon("ann"), []*net.UDPAddr{ua})
 			}
 		case "ann":
-			if b.Rx {
+			if b.Rx && b.Port > 0 {
 				a.seenDevice(&Device{ID: b.ID, Name: cleanName(b.Name), OS: b.OS, Addr: ua.IP.String(), Port: b.Port, FP: b.FP})
 			} else {
 				a.forgetDevice(b.ID)
@@ -169,11 +183,16 @@ func (a *App) seenDevice(d *Device) {
 	a.mu.Lock()
 	old, existed := a.devices[d.ID]
 	if existed {
+		// Si ya lo vemos por Wi-Fi/LAN local reciente, no degradar a conexión remota.
+		if !old.Remote && d.Remote && time.Since(old.LastSeen) <= deviceTTL {
+			a.mu.Unlock()
+			return
+		}
 		d.Manual = d.Manual || old.Manual
 	}
 	a.devices[d.ID] = d
 	a.mu.Unlock()
-	if !existed || old.Name != d.Name || old.Addr != d.Addr || old.Port != d.Port {
+	if !existed || old.Name != d.Name || old.Addr != d.Addr || old.Port != d.Port || old.Remote != d.Remote {
 		a.touch()
 	}
 }
@@ -188,11 +207,21 @@ func (a *App) forgetDevice(id string) {
 	}
 }
 
-// broadcastNow avisa de inmediato (al entrar o salir del modo Recibir).
+// broadcastNow avisa de inmediato (al entrar o cambiar de nombre).
 func (a *App) broadcastNow() {
 	select {
 	case a.nudge <- struct{}{}:
 	default:
+	}
+}
+
+// announceStop avisa de inmediato a la red que este equipo dejó de recibir.
+func (a *App) announceStop() {
+	a.mu.Lock()
+	d := a.disc
+	a.mu.Unlock()
+	if d != nil && d.ok {
+		d.send(d.selfBeacon("ann"), d.targets())
 	}
 }
 
@@ -205,14 +234,14 @@ func (a *App) discoveryLoop(d *Discovery) {
 		case <-a.nudge:
 		}
 		a.mu.Lock()
-		receiving, scanning := a.receiving, a.scanning
+		receiving, scanning, peerPort := a.receiving, a.scanning, a.peerPort
 		manual := make([]string, 0, len(a.manual))
 		for m := range a.manual {
 			manual = append(manual, m)
 		}
 		a.mu.Unlock()
 		if d != nil && d.ok {
-			if receiving {
+			if receiving && peerPort > 0 {
 				d.send(d.selfBeacon("ann"), d.targets())
 			}
 			if scanning {
@@ -223,6 +252,9 @@ func (a *App) discoveryLoop(d *Discovery) {
 			for _, m := range manual {
 				go a.pollManual(m)
 			}
+			if a.remote != nil {
+				a.remote.scanPeers()
+			}
 		}
 		a.pruneDevices()
 	}
@@ -232,7 +264,11 @@ func (a *App) pruneDevices() {
 	a.mu.Lock()
 	changed := false
 	for id, dv := range a.devices {
-		if time.Since(dv.LastSeen) > deviceTTL {
+		ttl := deviceTTL
+		if dv.Remote {
+			ttl = 15 * time.Second
+		}
+		if time.Since(dv.LastSeen) > ttl {
 			delete(a.devices, id)
 			changed = true
 		}
@@ -259,12 +295,23 @@ func parseHostPort(s string) (host string, port int) {
 }
 
 type probeResult struct {
-	info peerInfo
-	port int
-	fp   string
+	info   peerInfo
+	port   int
+	fp     string
+	remote bool
 }
 
 func (a *App) probe(host string, port int) (*probeResult, error) {
+	useRemote := a.remote != nil && a.remote.connected() && isTailscaleHost(host)
+	if useRemote {
+		pr, err := a.remote.probeRemotePeer(host, port)
+		if err == nil {
+			pr.remote = true
+			return pr, nil
+		}
+		return nil, err
+	}
+
 	ports := []int{port}
 	if port == 0 {
 		ports = ports[:0]
@@ -283,6 +330,7 @@ func (a *App) probe(host string, port int) (*probeResult, error) {
 		go func(p int) {
 			var fp string
 			tr := newPeerClient(func(got string) error { fp = got; return nil })
+			defer tr.CloseIdleConnections()
 			req, _ := http.NewRequestWithContext(ctx, "GET", "https://"+net.JoinHostPort(host, strconv.Itoa(p))+"/v1/info", nil)
 			resp, err := tr.Do(req)
 			if err != nil {
@@ -309,18 +357,21 @@ func (a *App) probe(host string, port int) (*probeResult, error) {
 	return nil, last
 }
 
-// addManual intenta conectar con una IP escrita por la persona.
+// addManual intenta conectar con una IP escrita por la persona (LAN o remota 100.x.y.z).
 func (a *App) addManual(addr string) error {
 	host, port := parseHostPort(addr)
 	if host == "" {
-		return fmt.Errorf("escribe la dirección que aparece en el otro equipo, por ejemplo 192.168.1.25")
+		return fmt.Errorf("escribe la dirección que aparece en el otro equipo, por ejemplo 192.168.1.25 o 100.x.y.z")
 	}
 	if ip := net.ParseIP(host); ip == nil && strings.ContainsAny(host, " /\\") {
 		return fmt.Errorf("esa dirección no es válida")
 	}
 	pr, err := a.probe(host, port)
 	if err != nil {
-		return fmt.Errorf("no encontré Pásalo en %s. Revisa que esté abierto allá y que ambos estén en la misma red", host)
+		if isTailscaleHost(host) && (a.remote == nil || !a.remote.connected()) {
+			return fmt.Errorf("para conectar a %s primero activa «Enviar por Internet» en ambos equipos", host)
+		}
+		return fmt.Errorf("no encontré Pásalo en %s. Revisa que esté abierto allá y conectado a la red", host)
 	}
 	if pr.info.ID == a.cfg.DeviceID {
 		return fmt.Errorf("esa es la dirección de este mismo equipo")
@@ -331,7 +382,7 @@ func (a *App) addManual(addr string) error {
 	a.mu.Lock()
 	a.manual[net.JoinHostPort(host, strconv.Itoa(pr.port))] = true
 	a.mu.Unlock()
-	a.seenDevice(&Device{ID: pr.info.ID, Name: cleanName(pr.info.Name), OS: pr.info.OS, Addr: host, Port: pr.port, FP: pr.fp, Manual: true})
+	a.seenDevice(&Device{ID: pr.info.ID, Name: cleanName(pr.info.Name), OS: pr.info.OS, Addr: host, Port: pr.port, FP: pr.fp, Manual: true, Remote: pr.remote})
 	return nil
 }
 
@@ -341,7 +392,7 @@ func (a *App) pollManual(hostport string) {
 	if err != nil || !pr.info.Receiving {
 		return
 	}
-	a.seenDevice(&Device{ID: pr.info.ID, Name: cleanName(pr.info.Name), OS: pr.info.OS, Addr: host, Port: pr.port, FP: pr.fp, Manual: true})
+	a.seenDevice(&Device{ID: pr.info.ID, Name: cleanName(pr.info.Name), OS: pr.info.OS, Addr: host, Port: pr.port, FP: pr.fp, Manual: true, Remote: pr.remote})
 }
 
 func envOr(key, def string) string {

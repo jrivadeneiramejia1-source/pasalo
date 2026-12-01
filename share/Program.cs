@@ -105,8 +105,12 @@ namespace PasaloShare
                 using (var rd = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
                 {
                     var info = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(rd.ReadToEnd());
+                    object app;
+                    if (info == null || !info.TryGetValue("app", out app) || !string.Equals(Convert.ToString(app), "pasalo", StringComparison.Ordinal))
+                        return false;
                     object pid;
-                    if (info.TryGetValue("pid", out pid)) AllowSetForegroundWindow(Convert.ToInt32(pid));
+                    if (info.TryGetValue("pid", out pid) && pid != null)
+                        AllowSetForegroundWindow(Convert.ToInt32(pid));
                 }
 
                 var body = new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "paths", paths ?? new List<string>() } });
@@ -120,7 +124,7 @@ namespace PasaloShare
                 using (var resp = (HttpWebResponse)req.GetResponse())
                     return (int)resp.StatusCode == 200;
             }
-            catch (WebException)
+            catch (Exception)
             {
                 return false;
             }

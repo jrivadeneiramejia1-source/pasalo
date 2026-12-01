@@ -91,6 +91,7 @@ func (u *UIServer) serve(ln net.Listener) {
 	api("POST /api/reveal", u.reveal)
 	api("POST /api/settings", u.settings)
 	api("POST /api/integration", u.integration)
+	api("POST /api/remote", u.remoteAction)
 	api("POST /api/quit", func(w http.ResponseWriter, r *http.Request) {
 		ok(w)
 		select {
@@ -236,7 +237,7 @@ func (u *UIServer) pickFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if errors.Is(err, errDialogCanceled) {
-			writeJSON(w, 200, map[string]any{"ok": true, "added": 0})
+			writeJSON(w, 200, map[string]any{"ok": true, "added": 0, "canceled": true})
 			return
 		}
 		fail(w, 500, "No pude abrir el selector de archivos: "+err.Error())
@@ -480,6 +481,39 @@ func (u *UIServer) integration(w http.ResponseWriter, r *http.Request) {
 		go u.app.refreshShare()
 	case "devsettings":
 		openDevSettings()
+	default:
+		fail(w, 400, "acción desconocida")
+		return
+	}
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	ok(w)
+}
+
+func (u *UIServer) remoteAction(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Action string `json:"action"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	var err error
+	switch in.Action {
+	case "enable":
+		err = u.app.enableRemote()
+	case "disable":
+		err = u.app.disableRemote()
+	case "logout":
+		err = u.app.logoutRemote()
+	case "open-auth":
+		rv := u.app.remote.snapshot()
+		if rv.AuthURL == "" {
+			fail(w, 400, "Todavía no hay enlace de inicio de sesión; espera un momento.")
+			return
+		}
+		openBrowserURL(rv.AuthURL)
 	default:
 		fail(w, 400, "acción desconocida")
 		return

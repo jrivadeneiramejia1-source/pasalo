@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -91,6 +90,7 @@ type peerInfo struct {
 	Name      string `json:"name"`
 	OS        string `json:"os"`
 	Version   string `json:"version"`
+	Proto     int    `json:"proto,omitempty"`
 	Receiving bool   `json:"receiving"`
 }
 
@@ -101,12 +101,17 @@ type offerFile struct {
 }
 
 type offerReq struct {
-	From  peerInfo    `json:"from"`
-	Files []offerFile `json:"files"`
+	From        peerInfo    `json:"from"`
+	Files       []offerFile `json:"files"`
+	TransferKey string      `json:"transferKey,omitempty"`
+	ChunkSize   int64       `json:"chunkSize,omitempty"`
 }
 
 type offerResp struct {
-	Session string `json:"session"`
+	Session   string         `json:"session"`
+	ChunkSize int64          `json:"chunkSize,omitempty"`
+	Completed []int          `json:"completed,omitempty"`
+	ChunkBits map[int]string `json:"chunkBits,omitempty"`
 }
 
 type errResp struct {
@@ -122,26 +127,50 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 // ---------------------------------------------------------------- servidor (recibe)
 
 type recvSession struct {
-	id       string
-	t        *Transfer
-	dest     string
-	files    []offerFile
-	rels     [][]string // segmentos ya saneados
-	top      map[string]string
-	saved    map[int]string
-	mu       sync.Mutex
-	last     atomic.Int64 // unix nano de la última actividad
-	finished bool
+	id          string
+	t           *Transfer
+	dest        string
+	files       []offerFile
+	rels        [][]string // segmentos ya saneados
+	top         map[string]string
+	reserved    []string
+	saved       map[int]string
+	inFlight    map[int]bool
+	transferKey string
+	senderID    string
+	chunkSize   int64
+	bits        map[int]*chunkBitset
+	parts       map[int]*partHandle
+	lastPersist time.Time
+	mu          sync.Mutex
+	last        atomic.Int64 // unix nano de la última actividad
+	finished    bool
 }
 
 func (s *recvSession) bump() { s.last.Store(time.Now().UnixNano()) }
 
-func (a *App) startPeerServer(preferred int) error {
-	tlsCfg := &tls.Config{
+func (a *App) peerTLSConfig() *tls.Config {
+	return &tls.Config{
 		Certificates: []tls.Certificate{a.cert},
 		MinVersion:   tls.VersionTLS12,
 		NextProtos:   []string{"http/1.1"},
 	}
+}
+
+func (a *App) peerHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/info", a.handleInfo)
+	mux.HandleFunc("POST /v1/offer", a.handleOffer)
+	mux.HandleFunc("PUT /v1/upload/{sid}/{idx}", a.handleUpload)
+	mux.HandleFunc("PUT /v1/chunk/{sid}/{idx}/{cidx}", a.handleChunk)
+	mux.HandleFunc("POST /v1/file-done/{sid}/{idx}", a.handleFileDone)
+	mux.HandleFunc("GET /v1/status/{sid}", a.handleStatus)
+	mux.HandleFunc("POST /v1/finish/{sid}", a.handleFinish)
+	mux.HandleFunc("POST /v1/cancel/{sid}", a.handleCancel)
+	return mux
+}
+
+func (a *App) startPeerServer(preferred int) error {
 	var ln net.Listener
 	var err error
 	port := preferred
@@ -156,20 +185,13 @@ func (a *App) startPeerServer(preferred int) error {
 	}
 	a.peerPort = ln.Addr().(*net.TCPAddr).Port
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/info", a.handleInfo)
-	mux.HandleFunc("POST /v1/offer", a.handleOffer)
-	mux.HandleFunc("PUT /v1/upload/{sid}/{idx}", a.handleUpload)
-	mux.HandleFunc("POST /v1/finish/{sid}", a.handleFinish)
-	mux.HandleFunc("POST /v1/cancel/{sid}", a.handleCancel)
-
 	srv := &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		Handler:           a.peerHandler(),
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       90 * time.Second,
 		TLSNextProto:      map[string]func(*http.Server, *tls.Conn, http.Handler){},
 	}
-	go func() { _ = srv.Serve(tls.NewListener(ln, tlsCfg)) }()
+	go func() { _ = srv.Serve(tls.NewListener(ln, a.peerTLSConfig())) }()
 	go a.sessionJanitor()
 	return nil
 }
@@ -177,7 +199,10 @@ func (a *App) startPeerServer(preferred int) error {
 func (a *App) selfInfo() peerInfo {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return peerInfo{ID: a.cfg.DeviceID, Name: a.cfg.DeviceName, OS: runtime.GOOS, Version: version, Receiving: a.receiving}
+	return peerInfo{
+		ID: a.cfg.DeviceID, Name: a.cfg.DeviceName, OS: runtime.GOOS,
+		Version: version, Proto: protocolVersion, Receiving: a.receiving,
+	}
 }
 
 func (a *App) handleInfo(w http.ResponseWriter, r *http.Request) {
@@ -216,7 +241,29 @@ func (a *App) handleOffer(w http.ResponseWriter, r *http.Request) {
 	}
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
 
-	if ask {
+	// Negociar protocolo v2 por bloques si el emisor envía TransferKey y ChunkSize.
+	chunkSize := req.ChunkSize
+	if req.TransferKey != "" && chunkSize > 0 {
+		if chunkSize < minChunkSize {
+			chunkSize = minChunkSize
+		}
+		if chunkSize > maxChunkSize {
+			chunkSize = maxChunkSize
+		}
+	} else {
+		chunkSize = 0
+	}
+
+	// Verificar si existe una transferencia previa reanudable ya aprobada por este receptor.
+	var prev *resumeRecord
+	if req.TransferKey != "" && chunkSize > 0 {
+		if rec := a.loadResume(req.TransferKey); rec != nil && rec.SenderID == req.From.ID && rec.ChunkSize == chunkSize && rec.Dest == dest {
+			prev = rec
+		}
+	}
+
+	needConfirm := ask && !(prev != nil && prev.Approved && req.From.ID != "")
+	if needConfirm {
 		a.mu.Lock()
 		crowded := len(a.incoming) >= 5
 		a.mu.Unlock()
@@ -257,7 +304,7 @@ func (a *App) handleOffer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// el destino pudo cambiar mientras esperaba la confirmación
+	// El destino pudo cambiar mientras esperaba la confirmación.
 	a.mu.Lock()
 	dest = a.cfg.DestDir
 	a.mu.Unlock()
@@ -265,27 +312,103 @@ func (a *App) handleOffer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, errResp{"No pude abrir la carpeta de destino: " + err.Error()})
 		return
 	}
+	if prev != nil && prev.Dest != dest {
+		prev = nil
+	}
 
 	s := &recvSession{
 		id: randomID(16), dest: dest, files: req.Files,
-		top: map[string]string{}, saved: map[int]string{},
+		top: map[string]string{}, saved: map[int]string{}, inFlight: map[int]bool{},
+		transferKey: req.TransferKey, senderID: req.From.ID, chunkSize: chunkSize,
+		bits: map[int]*chunkBitset{}, parts: map[int]*partHandle{},
 	}
 	s.bump()
 	for _, f := range req.Files {
 		s.rels = append(s.rels, sanitizeRel(f.Name))
 	}
-	s.assignTopFolders()
 
+	var alreadyBytes int64
+	if prev != nil {
+		for k, v := range prev.Top {
+			s.top[k] = v
+		}
+		for idx, fs := range prev.Files {
+			if idx < 0 || idx >= len(req.Files) {
+				continue
+			}
+			if fs.Done {
+				s.saved[idx] = fs.FinalPath
+				alreadyBytes += req.Files[idx].Size
+			} else if fs.Bits != "" && chunkSize > 0 {
+				bs := decodeChunkBitset(fs.Bits, numChunks(req.Files[idx].Size, chunkSize))
+				if bs.count() > 0 {
+					s.bits[idx] = bs
+					alreadyBytes += bs.receivedBytes(req.Files[idx].Size, chunkSize)
+				}
+			}
+		}
+	}
+
+	// Comprobar espacio libre en el disco destino antes de empezar.
+	needed := total - alreadyBytes
+	if needed > 0 {
+		if free, err := freeDiskSpace(dest); err == nil && free < uint64(needed)+diskReserveMargin {
+			writeJSON(w, 507, errResp{fmt.Sprintf(
+				"No hay suficiente espacio libre en el disco destino: necesitas %s y solo hay %s disponibles.",
+				formatBytesShort(uint64(needed)), formatBytesShort(free),
+			)})
+			return
+		}
+	}
+
+	// Si había una sesión anterior colgada con la misma TransferKey, cerrarla limpiamente
+	// para liberar descriptores de archivos .part antes de continuar.
+	var superseded []*recvSession
 	t := &Transfer{
 		ID: randomID(6), Dir: "recv", Peer: peerName, Status: "active",
 		Total: total, Files: len(req.Files), Dest: dest, Started: time.Now(),
 	}
+	t.done.Store(alreadyBytes)
+	t.filesDone.Store(int32(len(s.saved)))
 	s.t = t
+
 	a.mu.Lock()
+	if req.TransferKey != "" {
+		for _, old := range a.sessions {
+			if old.transferKey == req.TransferKey && old.dest == dest {
+				superseded = append(superseded, old)
+			}
+		}
+	}
+	a.reserveTopFoldersLocked(s)
 	a.sessions[s.id] = s
 	a.mu.Unlock()
+
+	for _, old := range superseded {
+		old.mu.Lock()
+		old.finished = true
+		old.mu.Unlock()
+		old.closeAllParts(false)
+		a.dropSession(old)
+		a.setStatus(old.t, "canceled", "Reanudada en nueva conexión")
+	}
+
+	if chunkSize > 0 {
+		s.mu.Lock()
+		rec := s.buildResumeRecordLocked()
+		s.lastPersist = time.Now()
+		s.mu.Unlock()
+		a.saveResume(rec)
+	}
+
 	a.addTransfer(t)
-	writeJSON(w, 200, offerResp{Session: s.id})
+	completed, chunkBits := s.statusSnapshot()
+	writeJSON(w, 200, offerResp{
+		Session:   s.id,
+		ChunkSize: chunkSize,
+		Completed: completed,
+		ChunkBits: chunkBits,
+	})
 }
 
 func (a *App) session(id string) *recvSession {
@@ -295,11 +418,12 @@ func (a *App) session(id string) *recvSession {
 }
 
 type activityReader struct {
-	r  io.Reader
-	s  *recvSession
-	rc *http.ResponseController
-	t  *Transfer
-	a  *App
+	r       io.Reader
+	s       *recvSession
+	rc      *http.ResponseController
+	t       *Transfer
+	a       *App
+	written int64
 }
 
 func (ar *activityReader) Read(p []byte) (int, error) {
@@ -309,6 +433,7 @@ func (ar *activityReader) Read(p []byte) (int, error) {
 	_ = ar.rc.SetReadDeadline(time.Now().Add(idleReadLimit))
 	n, err := ar.r.Read(p)
 	if n > 0 {
+		ar.written += int64(n)
 		ar.t.done.Add(int64(n))
 		ar.s.bump()
 		ar.a.touch()
@@ -339,7 +464,18 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 410, errResp{"transferencia terminada"})
 		return
 	}
+	if _, already := s.saved[idx]; already || s.inFlight[idx] {
+		s.mu.Unlock()
+		writeJSON(w, 409, errResp{"archivo duplicado"})
+		return
+	}
+	s.inFlight[idx] = true
 	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.inFlight, idx)
+		s.mu.Unlock()
+	}()
 	s.bump()
 
 	final, err := s.targetPath(idx)
@@ -366,7 +502,6 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	rc := http.NewResponseController(w)
 	ar := &activityReader{r: r.Body, s: s, rc: rc, t: s.t, a: a}
-	before := s.t.done.Load()
 	n, cerr := io.CopyBuffer(struct{ io.Writer }{f}, ar, make([]byte, copyBufSize)) // el envoltorio fuerza el búfer de 1 MB
 	if cerr == nil && n != s.files[idx].Size {
 		cerr = io.ErrUnexpectedEOF
@@ -374,9 +509,12 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 	if e := f.Close(); cerr == nil {
 		cerr = e
 	}
+	if cerr == nil && s.t.canceled.Load() {
+		cerr = errCanceled
+	}
 	if cerr != nil {
 		_ = os.Remove(part)
-		s.t.done.Store(before)
+		s.t.done.Add(-ar.written)
 		if s.t.canceled.Load() {
 			writeJSON(w, 410, errResp{"cancelado"})
 			return
@@ -387,6 +525,7 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	final, err = moveUnique(part, final)
 	if err != nil {
+		_ = os.Remove(part)
 		a.failRecv(s, "No pude terminar de guardar el archivo: "+err.Error())
 		writeJSON(w, 500, errResp{err.Error()})
 		return
@@ -422,7 +561,12 @@ func describeRecvError(err error) string {
 func (a *App) failRecv(s *recvSession, msg string) {
 	s.mu.Lock()
 	s.finished = true
+	rec := s.buildResumeRecordLocked()
 	s.mu.Unlock()
+	s.closeAllParts(false)
+	if rec != nil {
+		a.saveResume(rec)
+	}
 	a.setStatus(s.t, "error", msg)
 	a.dropSession(s)
 }
@@ -430,12 +574,21 @@ func (a *App) failRecv(s *recvSession, msg string) {
 func (a *App) dropSession(s *recvSession) {
 	a.mu.Lock()
 	delete(a.sessions, s.id)
+	for _, k := range s.reserved {
+		delete(a.reservedDirs, k)
+	}
+	s.reserved = nil
 	a.mu.Unlock()
 }
 
 func (a *App) handleFinish(w http.ResponseWriter, r *http.Request) {
-	s := a.session(r.PathValue("sid"))
+	sid := r.PathValue("sid")
+	s := a.session(sid)
 	if s == nil {
+		if a.isCanceledSession(sid) {
+			writeJSON(w, 410, errResp{"cancelado"})
+			return
+		}
 		writeJSON(w, 404, errResp{"sesión desconocida"})
 		return
 	}
@@ -443,11 +596,15 @@ func (a *App) handleFinish(w http.ResponseWriter, r *http.Request) {
 	complete := len(s.saved) == len(s.files)
 	s.finished = true
 	s.mu.Unlock()
+	s.closeAllParts(false)
 	if !complete {
 		a.setStatus(s.t, "error", "Faltaron archivos por recibir")
 		a.dropSession(s)
 		writeJSON(w, 409, errResp{"incompleto"})
 		return
+	}
+	if s.transferKey != "" {
+		a.deleteResume(s.transferKey)
 	}
 	a.mu.Lock()
 	s.t.Current = ""
@@ -478,28 +635,52 @@ func (a *App) handleCancel(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) cancelRecv(s *recvSession, msg string) {
 	s.t.canceled.Store(true)
+	a.mu.Lock()
+	a.canceledSessions[s.id] = time.Now()
+	a.mu.Unlock()
 	s.mu.Lock()
 	s.finished = true
 	s.mu.Unlock()
+	s.closeAllParts(true)
+	if s.transferKey != "" {
+		a.deleteResume(s.transferKey)
+	}
 	a.setStatus(s.t, "canceled", msg)
 	a.dropSession(s)
+}
+
+func (a *App) isCanceledSession(id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, ok := a.canceledSessions[id]
+	return ok
 }
 
 func (a *App) sessionJanitor() {
 	for {
 		time.Sleep(10 * time.Second)
+		now := time.Now()
 		a.mu.Lock()
 		var stale []*recvSession
 		for _, s := range a.sessions {
+			limit := 3 * time.Minute
+			if s.chunkSize > 0 {
+				limit = 10 * time.Minute // dar margen a reconexiones por Internet
+			}
 			s.mu.Lock()
-			if !s.finished && time.Since(time.Unix(0, s.last.Load())) > 3*time.Minute {
+			if !s.finished && now.Sub(time.Unix(0, s.last.Load())) > limit {
 				stale = append(stale, s)
 			}
 			s.mu.Unlock()
 		}
+		for id, ts := range a.canceledSessions {
+			if now.Sub(ts) > 10*time.Minute {
+				delete(a.canceledSessions, id)
+			}
+		}
 		a.mu.Unlock()
 		for _, s := range stale {
-			a.failRecv(s, "Se perdió la conexión")
+			a.failRecv(s, "Se perdió la conexión (el progreso parcial quedó guardado)")
 		}
 	}
 }
@@ -593,9 +774,9 @@ func sanitizeRel(name string) []string {
 	return segs
 }
 
-// assignTopFolders decide un nombre libre para cada carpeta de primer nivel
-// (así "Fotos" no se mezcla con una carpeta "Fotos" que ya existía).
-func (s *recvSession) assignTopFolders() {
+// reserveTopFoldersLocked decide y reserva un nombre libre para cada carpeta
+// de primer nivel (así dos envíos simultáneos con "Fotos" tampoco se mezclan).
+func (a *App) reserveTopFoldersLocked(s *recvSession) {
 	for _, segs := range s.rels {
 		if len(segs) < 2 {
 			continue
@@ -605,12 +786,19 @@ func (s *recvSession) assignTopFolders() {
 			continue
 		}
 		name := top
+		var key string
 		for i := 1; ; i++ {
-			if _, err := os.Lstat(filepath.Join(s.dest, name)); os.IsNotExist(err) {
-				break
+			full := filepath.Join(s.dest, name)
+			key = strings.ToLower(filepath.Clean(full))
+			if !a.reservedDirs[key] {
+				if _, err := os.Lstat(full); os.IsNotExist(err) {
+					break
+				}
 			}
 			name = fmt.Sprintf("%s (%d)", top, i)
 		}
+		a.reservedDirs[key] = true
+		s.reserved = append(s.reserved, key)
 		s.top[top] = name
 	}
 }
@@ -662,9 +850,12 @@ func moveUnique(src, dst string) (string, error) {
 
 // ---------------------------------------------------------------- cliente (envía)
 
-// newPeerClient crea un cliente HTTPS que acepta certificados propios, pero
-// deja pasar la huella al verificador para que la compare o la guarde.
-func newPeerClient(verify func(fp string) error) *http.Client {
+// newPeerClientWithDialer crea un cliente HTTPS que acepta certificados propios,
+// valida la huella y opcionalmente usa un dialer personalizado (p. ej. tsnet).
+func newPeerClientWithDialer(verify func(fp string) error, dialFn func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Client {
+	if dialFn == nil {
+		dialFn = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}).DialContext
+	}
 	tr := &http.Transport{
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: true, // certificado propio; la huella se valida abajo
@@ -679,13 +870,18 @@ func newPeerClient(verify func(fp string) error) *http.Client {
 			},
 		},
 		TLSNextProto:        map[string]func(string, *tls.Conn) http.RoundTripper{},
-		DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 15 * time.Second}).DialContext,
-		TLSHandshakeTimeout: 8 * time.Second,
-		MaxIdleConnsPerHost: 2,
-		IdleConnTimeout:     30 * time.Second,
+		DialContext:         dialFn,
+		TLSHandshakeTimeout: 12 * time.Second,
+		MaxIdleConnsPerHost: 8,
+		MaxConnsPerHost:     8,
+		IdleConnTimeout:     60 * time.Second,
 		DisableCompression:  true,
 	}
 	return &http.Client{Transport: tr}
+}
+
+func newPeerClient(verify func(fp string) error) *http.Client {
+	return newPeerClientWithDialer(verify, nil)
 }
 
 func (a *App) peerClient(expectedFP string) *http.Client {
@@ -695,6 +891,19 @@ func (a *App) peerClient(expectedFP string) *http.Client {
 		}
 		return nil
 	})
+}
+
+func (a *App) peerClientFor(dev Device) *http.Client {
+	verify := func(fp string) error {
+		if dev.FP != "" && fp != dev.FP {
+			return errors.New("la huella del equipo no coincide")
+		}
+		return nil
+	}
+	if a.remote != nil && a.remote.connected() && (dev.Remote || isTailscaleHost(dev.Addr)) {
+		return newPeerClientWithDialer(verify, a.remote.dialContext)
+	}
+	return newPeerClientWithDialer(verify, nil)
 }
 
 type sendFile struct {
@@ -776,33 +985,36 @@ func (p *progressReader) Read(b []byte) (int, error) {
 }
 
 func (a *App) startSend(deviceID string) (*Transfer, error) {
+	ctx, cancel := context.WithCancel(context.Background())
 	a.mu.Lock()
 	dev := a.devices[deviceID]
-	var devCopy Device
-	if dev != nil {
-		devCopy = *dev
-	}
-	items := make([]*FileItem, len(a.selection))
-	for i, it := range a.selection {
-		cp := *it
-		items[i] = &cp
-	}
-	a.mu.Unlock()
 	if dev == nil {
+		a.mu.Unlock()
+		cancel()
 		return nil, errors.New("ese equipo ya no aparece; pulsa Recibir en él y vuelve a intentar")
 	}
-	if len(items) == 0 {
+	if len(a.selection) == 0 {
+		a.mu.Unlock()
+		cancel()
 		return nil, errEmptySelection
 	}
-	if a.hasActiveSend() {
+	if a.hasActiveSendLocked() {
+		a.mu.Unlock()
+		cancel()
 		return nil, errors.New("ya hay un envío en curso")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	devCopy := *dev
+	items := make([]*FileItem, len(a.selection))
+	for i, it := range a.selection {
+		items[i] = it.clone()
+	}
 	t := &Transfer{
 		ID: randomID(6), Dir: "send", Peer: devCopy.Name, Status: "preparing",
 		Started: time.Now(), cancel: cancel,
 	}
-	a.addTransfer(t)
+	a.addTransferLocked(t)
+	a.mu.Unlock()
+	a.touch()
 	go func() {
 		defer cancel()
 		a.runSend(ctx, t, devCopy, items)
@@ -830,71 +1042,68 @@ func (a *App) runSend(ctx context.Context, t *Transfer, dev Device, items []*Fil
 	a.mu.Unlock()
 	a.touch()
 
-	client := a.peerClient(dev.FP)
+	client := a.peerClientFor(dev)
+	defer client.CloseIdleConnections()
 	base := "https://" + net.JoinHostPort(dev.Addr, strconv.Itoa(dev.Port))
 	session := ""
-	fail := func(err error) {
+	fail := func(err error, sendCancel bool) {
 		switch {
 		case errors.Is(err, errPeerCanceled):
 			a.setStatus(t, "canceled", "El otro equipo canceló la recepción")
 		case t.canceled.Load() || errors.Is(err, context.Canceled):
 			a.setStatus(t, "canceled", "Cancelaste el envío")
+		case errors.Is(err, errFatalSend):
+			if err.Error() == "rejected" {
+				a.setStatus(t, "rejected", "Rechazaron la transferencia")
+			} else if err.Error() == "not_receiving" {
+				a.setStatus(t, "error", dev.Name+" ya no está en modo Recibir")
+			} else {
+				a.setStatus(t, "error", err.Error())
+			}
 		default:
 			a.setStatus(t, "error", describeSendError(err))
-			if session != "" {
+			if sendCancel && session != "" {
 				postCancel(client, base, session)
 			}
 		}
 	}
 
-	offer := offerReq{From: a.selfInfo()}
+	self := a.selfInfo()
+	offer := offerReq{From: self, ChunkSize: transferChunkSize}
 	for _, f := range files {
 		offer.Files = append(offer.Files, offerFile{Name: f.rel, Size: f.size, MTime: f.mtime})
 	}
-	body, _ := json.Marshal(offer)
-	req, _ := http.NewRequestWithContext(ctx, "POST", base+"/v1/offer", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
+	offer.TransferKey = computeTransferKey(self.ID, offer.Files)
+
+	or, err := a.sendOfferRequest(ctx, client, base, offer)
 	if err != nil {
-		fail(err)
+		fail(err, false)
 		return
 	}
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	resp.Body.Close()
-	switch resp.StatusCode {
-	case 200:
-		var or offerResp
-		_ = json.Unmarshal(raw, &or)
-		session = or.Session
-	case 403:
-		a.setStatus(t, "rejected", "Rechazaron la transferencia")
-		return
-	case 409:
-		a.setStatus(t, "error", dev.Name+" ya no está en modo Recibir")
-		return
-	default:
-		var er errResp
-		_ = json.Unmarshal(raw, &er)
-		msg := er.Error
-		if msg == "" {
-			msg = resp.Status
-		}
-		a.setStatus(t, "error", "El otro equipo respondió: "+msg)
-		return
-	}
-	if session == "" {
-		a.setStatus(t, "error", "Respuesta inesperada del otro equipo")
-		return
-	}
+	session = or.Session
 	a.mu.Lock()
 	t.Status = "active"
 	t.cancelHook = func() { postCancel(client, base, session) }
 	a.mu.Unlock()
 	a.touch()
 
+	if or.ChunkSize > 0 {
+		if err := a.runSendV2(ctx, client, base, offer, or, files, t); err != nil {
+			// En v2 no enviamos /cancel en fallos de red para conservar el progreso parcial.
+			fail(err, false)
+			return
+		}
+		a.mu.Lock()
+		t.Current = ""
+		a.mu.Unlock()
+		a.setStatus(t, "done", "")
+		return
+	}
+
+	// Compatibilidad con receptores Pásalo v1 (sin bloques).
 	for i, f := range files {
 		if err := ctx.Err(); err != nil {
-			fail(err)
+			fail(err, true)
 			return
 		}
 		a.mu.Lock()
@@ -902,16 +1111,16 @@ func (a *App) runSend(ctx context.Context, t *Transfer, dev Device, items []*Fil
 		a.mu.Unlock()
 		a.touch()
 		if err := a.uploadOne(ctx, client, base, session, i, f, t); err != nil {
-			fail(err)
+			fail(err, true)
 			return
 		}
 		t.filesDone.Add(1)
 		a.touch()
 	}
-	req, _ = http.NewRequestWithContext(ctx, "POST", base+"/v1/finish/"+session, nil)
-	resp, err = client.Do(req)
+	req, _ := http.NewRequestWithContext(ctx, "POST", base+"/v1/finish/"+session, nil)
+	resp, err := client.Do(req)
 	if err != nil {
-		fail(err)
+		fail(err, true)
 		return
 	}
 	resp.Body.Close()
