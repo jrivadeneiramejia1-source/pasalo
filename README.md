@@ -1,20 +1,19 @@
 # Pásalo
 
 Pasa archivos y carpetas (incluso de más de 2 TB) de un computador Windows a otro:
-- **En el mismo Wi-Fi o cable:** sin cuentas, sin internet y sin servidor.
-- **En distintos Wi-Fi o ciudades (ej. Bogotá ↔ Riohacha):** activa **Conexión por Internet** dentro del mismo Pásalo (trae **Tailscale integrado**; no hay que instalar ningún otro programa). Los archivos van cifrados de computador a computador y se reanudan solos si se corta la conexión.
+- **En distintos Wi-Fi o ciudades SIN CUENTAS (ej. Bogotá ↔ Riohacha):** quien recibe abre **Recibir** y obtiene un código corto (ej. `482-sol-mar`). Se lo pasa por WhatsApp a quien envía, este lo escribe en **Enviar → Conectar** y listo: conexión **P2P directa cifrada (WebRTC + yamux + TLS)** sin crear cuentas ni instalar nada aparte.
+- **En el mismo Wi-Fi o cable:** aparecen solos automáticamente sin internet ni servidor.
+- **Mis propios equipos (Tailscale opcional en Ajustes):** si quieres tener tus propios PCs vinculados siempre sin escribir código.
 
 ## Cómo se usa
 
-**En la misma red (Wi-Fi o cable):**
-- **Equipo que recibe:** abrir Pásalo → **Recibir** → elegir carpeta → esperar.
-- **Equipo que envía:** abrir Pásalo → **Enviar** → elegir archivos o carpetas → tocar el equipo en la lista.
-- El que recibe pulsa **Aceptar** (se puede quitar en *Preguntarme antes de recibir*).
+**Entre ciudades o distintos Wi-Fi (sin cuentas, para enviarle a cualquier persona):**
+1. **Equipo que recibe:** abrir Pásalo → **Recibir** → copiar el código corto (ej. `482-sol-mar`) y pasarlo por WhatsApp.
+2. **Equipo que envía:** abrir Pásalo → **Enviar** → elegir/arrastrar/pegar archivos → escribir `482-sol-mar` en **Conectar por código** → tocar el equipo cuando aparezca.
+3. El que recibe pulsa **Aceptar** (se puede quitar en *Preguntarme antes de recibir*). Los archivos van cifrados de computador a computador y se pueden pausar y reanudar aunque pesen más de 2 TB.
 
-**Entre ciudades o distintos Wi-Fi (sin instalar nada aparte):**
-1. En **ambos computadores**, abrir Pásalo y pulsar **Activar por Internet** (en *Enviar*, *Recibir* o *Ajustes*).
-2. La primera vez, pulsar **Iniciar sesión** y entrar con la **misma cuenta gratuita** (Google, Microsoft, Apple o GitHub) en ambos equipos.
-3. Listo: el equipo en modo **Recibir** aparecerá automáticamente en la lista con la etiqueta **Por Internet** (o puedes pegar su dirección `100.x.y.z`).
+**En la misma red (Wi-Fi o cable):**
+- Abre **Recibir** en un equipo y **Enviar** en el otro: se encuentran automáticamente sin escribir nada.
 
 **Desde el Explorador de archivos:** en **Ajustes → Instalar en este equipo** (o el botón del inicio). Después:
 

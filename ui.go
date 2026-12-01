@@ -99,6 +99,8 @@ func (u *UIServer) serve(ln net.Listener) {
 	api("POST /api/settings", u.settings)
 	api("POST /api/integration", u.integration)
 	api("POST /api/remote", u.remoteAction)
+	api("POST /api/code/connect", u.codeConnect)
+	api("POST /api/code/rotate", u.codeRotate)
 	api("POST /api/quit", func(w http.ResponseWriter, r *http.Request) {
 		ok(w)
 		select {
@@ -694,4 +696,24 @@ func (u *UIServer) openFromOutside(w http.ResponseWriter, r *http.Request) {
 	}
 	u.app.openFromOutside(in.Paths)
 	ok(w)
+}
+
+func (u *UIServer) codeConnect(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Code string `json:"code"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	dev, err := u.app.connectByCode(in.Code)
+	if err != nil {
+		fail(w, 400, capitalize(err.Error()))
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "deviceId": dev.ID, "name": dev.Name})
+}
+
+func (u *UIServer) codeRotate(w http.ResponseWriter, r *http.Request) {
+	code := u.app.p2p.startReceive(true)
+	writeJSON(w, 200, map[string]any{"ok": true, "code": code})
 }

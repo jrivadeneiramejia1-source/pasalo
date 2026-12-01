@@ -513,6 +513,8 @@ main { max-width: 1080px; margin: 0 auto; padding: 26px 22px 56px; }
 
 /* ------------------------------------------------------------ radar y equipos */
 .radar { position: relative; width: 128px; height: 128px; display: grid; place-items: center; margin: 4px auto 10px; }
+.radar.sm { width: 88px; height: 88px; margin-bottom: 8px; }
+.radar.sm .core { width: 42px; height: 42px; font-size: 18px; }
 .radar i { position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--blue); opacity: 0; animation: ping 2.8s cubic-bezier(0.2, 0.6, 0.3, 1) infinite; }
 .radar i:nth-child(2) { animation-delay: 0.93s; }
 .radar i:nth-child(3) { animation-delay: 1.86s; }
@@ -521,6 +523,40 @@ main { max-width: 1080px; margin: 0 auto; padding: 26px 22px 56px; }
 .radar.coral .core { background: var(--coral-soft); color: var(--coral-text); }
 .radar.paused i { animation: none; }
 @keyframes ping { 0% { transform: scale(0.42); opacity: 0.55; } 100% { transform: scale(1); opacity: 0; } }
+
+.ns-ok { color: var(--ok) !important; }
+
+.code-connect {
+  padding: 15px 16px; border-radius: 15px; margin-bottom: 14px;
+  background: color-mix(in srgb, var(--blue-soft) 52%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--blue) 28%, var(--line));
+}
+.code-connect .cc-head { display: flex; align-items: center; gap: 7px; font-size: 14px; color: var(--ink); }
+.code-connect .cc-head .ic { color: var(--blue-text); }
+.code-connect .cc-sub { margin-top: 4px; font-size: 13px; color: var(--ink-2); }
+.code-connect .line { display: flex; gap: 8px; margin-top: 11px; }
+.code-input { font-size: 15px !important; font-weight: 700; letter-spacing: 0.03em; background: var(--surface) !important; }
+.compact-empty { padding: 14px 10px 4px; }
+
+.rx-code-card {
+  width: 100%; margin-top: 16px; padding: 16px;
+  border-radius: 16px; background: var(--surface);
+  border: 1.5px solid color-mix(in srgb, var(--coral) 36%, var(--line));
+  box-shadow: var(--shadow-1); text-align: center;
+}
+.rx-code-card .rc-lbl {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 11.5px; font-weight: 700; letter-spacing: 0.05em;
+  text-transform: uppercase; color: var(--coral-text);
+}
+.rx-code-card .rc-val {
+  margin: 10px 0 12px; padding: 10px 14px;
+  border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line);
+  font-size: 26px; font-weight: 800; letter-spacing: 0.06em; color: var(--ink);
+  user-select: text;
+}
+.rx-code-card .rc-btns { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }
+.rx-code-card .rc-hint { margin-top: 10px; font-size: 12.5px; color: var(--ink-3); }
 
 .scan-line { display: flex; align-items: center; gap: 7px; color: var(--ink-3); font-size: 12.5px; font-weight: 600; text-transform: none; letter-spacing: 0; }
 .rescan-btn { height: 28px; padding: 0 9px; font-size: 12px; text-transform: none; letter-spacing: 0; }

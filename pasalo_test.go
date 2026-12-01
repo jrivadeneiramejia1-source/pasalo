@@ -42,6 +42,9 @@ func newTestApp(t *testing.T, name string) *App {
 		t.Fatal(err)
 	}
 	a.cfg.DestDir = dest
+	a.p2p.sig = newMemSignal()
+	a.p2p.iceServers = nil
+	t.Cleanup(func() { a.p2p.stop() })
 	return a
 }
 

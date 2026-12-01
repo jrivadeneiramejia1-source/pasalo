@@ -240,6 +240,9 @@ func (a *App) handleOffer(w http.ResponseWriter, r *http.Request) {
 		peerName = r.RemoteAddr
 	}
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if host == "" && r.RemoteAddr == "p2p-send" {
+		host = "Por código P2P"
+	}
 
 	// Negociar protocolo v2 por bloques si el emisor envía TransferKey y ChunkSize.
 	chunkSize := req.ChunkSize
@@ -905,6 +908,9 @@ func (a *App) peerClientFor(dev Device) *http.Client {
 			return errors.New("la huella del equipo no coincide")
 		}
 		return nil
+	}
+	if dev.P2PCode != "" && a.p2p != nil {
+		return newPeerClientWithDialer(verify, a.p2p.dialContextFor(dev.P2PCode))
 	}
 	if a.remote != nil && a.remote.connected() && (dev.Remote || isTailscaleHost(dev.Addr)) {
 		return newPeerClientWithDialer(verify, a.remote.dialContext)

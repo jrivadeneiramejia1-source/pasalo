@@ -310,19 +310,26 @@ function renderTop() {
   if (selLen > 0) setText($("#navSendCount"), String(selLen));
   setHidden($("#navRecvDot"), !st.receiving);
 
-  // Estado de conexión por Internet en barra superior
+  // Estado de conexión en barra superior (Código P2P sin cuentas o Tailscale opcional)
   const r = st.remote || { state: "off" };
+  const c = st.code || {};
   const pill = $("#netPill");
-  pill.className = "net-pill" +
-    (r.state === "connected" ? " is-ok" : r.state === "needs_login" ? " is-warn" : r.state === "starting" ? " is-busy" : "");
-  const label = r.state === "connected"
-    ? "Por Internet"
-    : r.state === "needs_login"
-      ? "Iniciar sesión"
-      : r.state === "starting"
-        ? "Conectando…"
-        : "Red local";
-  setText($("#netPillText"), label);
+  if (c.ready && c.code) {
+    pill.className = "net-pill is-ok";
+    setText($("#netPillText"), "Código: " + c.code);
+  } else if (r.state === "connected") {
+    pill.className = "net-pill is-ok";
+    setText($("#netPillText"), "Mis equipos");
+  } else if (r.state === "needs_login") {
+    pill.className = "net-pill is-warn";
+    setText($("#netPillText"), "Iniciar sesión");
+  } else if (r.state === "starting") {
+    pill.className = "net-pill is-busy";
+    setText($("#netPillText"), "Conectando…");
+  } else {
+    pill.className = "net-pill is-ok";
+    setText($("#netPillText"), "P2P sin cuentas");
+  }
 }
 
 /* ---- transferencias (filas compartidas) ---- */
@@ -479,13 +486,14 @@ function renderHome() {
 
   const r = st.remote || { state: "off" };
   const rb = $("#homeRemoteBtn");
+  setHidden(rb, r.state === "off");
   rb.className = "ns-item ns-btn" + (r.state === "connected" ? " is-ok" : r.state === "needs_login" ? " is-warn" : "");
   setText($("#homeRemoteVal"),
     r.state === "connected" ? (r.ip || "Conectado") :
     r.state === "needs_login" ? "Iniciar sesión" :
-    r.state === "starting" ? "Conectando…" : "Activar"
+    r.state === "starting" ? "Conectando…" : "Opcional"
   );
-  setText($("#homeRecvBadge"), st.receiving ? "Recibiendo ahora" : "Listo al abrir");
+  setText($("#homeRecvBadge"), st.receiving && st.code?.code ? "Código: " + st.code.code : "Genera tu código");
 
   const list = $("#recentList");
   const items = st.transfers;
@@ -532,14 +540,26 @@ function updateDevice(b, d) {
   b.dataset.id = d.id;
   const nameEl = $(".name", b);
   const label = d.name;
-  const wantRemote = !!d.remote;
-  const wantManual = !!d.manual && !wantRemote;
-  if (nameEl.firstChild?.nodeValue !== label || !!$(".tag-manual", nameEl) !== wantManual || !!$(".tag-remote", nameEl) !== wantRemote) {
+  const wantCode = !!d.p2pCode;
+  const wantRemote = !!d.remote && !wantCode;
+  const wantManual = !!d.manual && !wantRemote && !wantCode;
+  const tagText = wantCode ? "Por código P2P" : wantRemote ? "Por Internet" : wantManual ? "por IP" : "";
+  const curTag = $(".tag-remote, .tag-manual", nameEl)?.textContent || "";
+  if (nameEl.firstChild?.nodeValue !== label || curTag !== tagText) {
     nameEl.textContent = label;
-    if (wantRemote) { const t = document.createElement("span"); t.className = "tag-remote"; t.textContent = "Por Internet"; nameEl.append(t); }
-    else if (wantManual) { const t = document.createElement("span"); t.className = "tag-manual"; t.textContent = "por IP"; nameEl.append(t); }
+    if (wantCode || wantRemote) {
+      const t = document.createElement("span");
+      t.className = "tag-remote";
+      t.textContent = tagText;
+      nameEl.append(t);
+    } else if (wantManual) {
+      const t = document.createElement("span");
+      t.className = "tag-manual";
+      t.textContent = tagText;
+      nameEl.append(t);
+    }
   }
-  setText($(".meta", b), d.addr);
+  setText($(".meta", b), wantCode ? "Código: " + d.p2pCode : d.addr);
 }
 async function sendTo(deviceId) {
   if (!st.selection.length) {
@@ -590,27 +610,20 @@ function renderSend() {
 
   reconcile($("#deviceList"), st.devices, (d) => d.id, makeDevice, updateDevice);
   setHidden($("#noDevices"), st.devices.length > 0);
-  renderRemoteBar($("#sendRemoteBar"), "send");
+
   const r = st.remote || { state: "off" };
+  const showRem = r.state !== "off";
+  setHidden($("#sendRemoteBar"), !showRem);
+  if (showRem) renderRemoteBar($("#sendRemoteBar"), "send");
+
   if (st.devices.length === 0) {
-    if (r.state === "connected" && !r.peersCount) {
-      setText($("#noDevicesTitle"), "Conecta el otro computador a la misma cuenta");
-      $("#noDevicesDesc").innerHTML = "Este equipo ya está listo <b>Por Internet</b>, pero aún no hay otro PC en tu cuenta. En el otro computador abre <b>Pásalo</b>, activa <b>Por Internet</b> con la misma cuenta y pulsa <b>Recibir</b>.";
-    } else if (r.state === "connected") {
-      setText($("#noDevicesTitle"), "Buscando equipos por Internet y Wi-Fi…");
-      $("#noDevicesDesc").innerHTML = "En el otro computador abre <b>Pásalo</b>, verifica que <b>Por Internet</b> esté verde y pulsa <b>Recibir</b>. Aparecerá aquí automáticamente (o pulsa <b>Buscar</b> arriba).";
-    } else if (r.state === "needs_login") {
-      setText($("#noDevicesTitle"), "Falta iniciar sesión Por Internet");
-      $("#noDevicesDesc").innerHTML = "Pulsa <b>Iniciar sesión</b> arriba (una sola vez) con la misma cuenta gratuita en ambos computadores para encontrarte desde cualquier Wi-Fi o ciudad.";
-    } else {
-      setText($("#noDevicesTitle"), "Activa «Por Internet» para otro Wi-Fi");
-      $("#noDevicesDesc").innerHTML = "Si el otro computador está en <b>otro Wi-Fi o ciudad</b>, pulsa <b>Activar por Internet</b> arriba en ambos equipos y abre <b>Recibir</b> allá.";
-    }
+    setText($("#noDevicesTitle"), "Escribe el código del otro equipo arriba");
+    $("#noDevicesDesc").innerHTML = "No necesita tu cuenta ni iniciar sesión. Si ambos están en el mismo Wi-Fi, también aparecerá solo aquí.";
   }
   const line = $("#scanLine");
   if (!st.discoveryOk && r.state !== "connected") {
-    line.innerHTML = "Búsqueda local no disponible";
-    line.title = "Activa Por Internet arriba o conecta con la dirección IP.";
+    line.innerHTML = "Listo para código P2P";
+    line.removeAttribute("title");
   } else if (line.firstChild?.className !== "scan-dot") {
     line.innerHTML = '<span class="scan-dot"></span>Buscando…';
     line.removeAttribute("title");
@@ -679,6 +692,14 @@ function renderReceive() {
   setText($("#rxToggle"), on ? "Dejar de recibir" : "Volver a recibir");
   $("#rxToggle").className = "btn " + (on ? "btn-ghost" : "btn-coral");
 
+  // Tarjeta de código P2P directo sin cuentas
+  const code = st.code?.code || "";
+  setHidden($("#rxCodeCard"), !on);
+  if (on) {
+    setText($("#rxCodeVal"), code || "Generando…");
+    $("#rxCopyCode").disabled = !code;
+  }
+
   const ips = $("#rxIps");
   const labels = st.device.ips.map((ip) => (st.device.port === 47625 ? ip : `${ip}:${st.device.port}`));
   const remIp = st.remote?.state === "connected" ? (st.remote.ip || "") : "";
@@ -687,12 +708,14 @@ function renderReceive() {
     ips.dataset.sig = sig;
     let html = "";
     if (remIp) {
-      html += `<button type="button" class="chip-ip remote mono" data-copy="${esc(remIp)}" title="Usa esta dirección desde otro Wi-Fi o ciudad (clic para copiar)">${ic("copy")}Por Internet: ${esc(remIp)}</button>`;
+      html += `<button type="button" class="chip-ip remote mono" data-copy="${esc(remIp)}" title="Dirección de Mis equipos (Tailscale)">${ic("copy")}Mis equipos: ${esc(remIp)}</button>`;
     }
     html += labels.map((l) => `<button type="button" class="chip-ip mono" data-copy="${esc(l)}" title="Solo funciona si ambos equipos están en el mismo Wi-Fi">${ic("copy")}Solo mismo Wi-Fi: ${esc(l)}</button>`).join("");
     ips.innerHTML = html || '<span class="faint">Sin conexión a una red</span>';
   }
-  renderRemoteBar($("#rxRemoteBar"), "recv");
+  const showRem = (st.remote?.state || "off") !== "off";
+  setHidden($("#rxRemoteBar"), !showRem);
+  if (showRem) renderRemoteBar($("#rxRemoteBar"), "recv");
   setText($("#destPath"), st.dest);
   setHidden($("#destFree"), !st.destFree);
   if (st.destFree) setText($("#destFreeText"), "Espacio libre en este disco: " + fmtBytes(st.destFree));
@@ -899,7 +922,9 @@ function bind() {
   });
 
   $("#netPill").onclick = () => {
-    if (st?.remote?.state === "needs_login") act("remote", { action: "open-auth" });
+    if (st?.code?.ready && st.code.code) copyText(st.code.code, "Código " + st.code.code + " copiado.");
+    else if (st?.remote?.state === "needs_login") act("remote", { action: "open-auth" });
+    else if (view !== "receive") go("receive");
     else openSettings("setRemote");
   };
   $("#homeRemoteBtn").onclick = () => {
@@ -951,9 +976,39 @@ function bind() {
     }, 900);
   };
 
+  // Conectar por código P2P directo (sin cuentas)
+  const connectCode = async () => {
+    const v = $("#codeInput").value.trim();
+    if (!v) { toast("Escribe el código que aparece en la pantalla Recibir del otro equipo.", "info"); return; }
+    const b = $("#codeGo");
+    b.disabled = true;
+    setText(b, "Conectando…");
+    try {
+      const r = await api("code/connect", { code: v });
+      toast(`Conectado directo con ${r.name || "el otro equipo"}. Toca su nombre para enviar.`, "ok", 5500);
+      $("#codeInput").value = "";
+    } catch (e) {
+      toast(e.message, "error", 8000);
+    } finally {
+      b.disabled = false;
+      setText(b, "Conectar");
+    }
+  };
+  $("#codeGo").onclick = connectCode;
+  $("#codeInput").addEventListener("keydown", (e) => { if (e.key === "Enter") connectCode(); });
+
+  // Copiar / rotar código en Recibir
+  $("#rxCopyCode").onclick = () => {
+    if (st?.code?.code) copyText(st.code.code, `Código ${st.code.code} copiado. Pásalo por WhatsApp.`);
+  };
+  $("#rxRotateCode").onclick = async () => {
+    const r = await act("code/rotate");
+    if (r?.code) toast(`Nuevo código generado: ${r.code}`, "ok", 3500);
+  };
+
   const manual = async () => {
     const v = $("#manualAddr").value.trim();
-    if (!v) { toast("Escribe la dirección por Internet (100.x.y.z) o el nombre del otro equipo.", "info"); return; }
+    if (!v) { toast("Escribe un código, IP o nombre del otro equipo.", "info"); return; }
     const b = $("#manualGo");
     b.disabled = true;
     setText(b, "Buscando…");

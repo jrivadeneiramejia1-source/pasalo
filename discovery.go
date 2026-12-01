@@ -392,8 +392,12 @@ func (a *App) probeWithTimeout(host string, port int, remoteTimeout time.Duratio
 	return a.probeLAN(host, port, 3000*time.Millisecond)
 }
 
-// addManual intenta conectar con una IP o nombre escrito por la persona (remoto 100.x.y.z o LAN).
+// addManual intenta conectar con un código corto, una IP o nombre escrito por la persona.
 func (a *App) addManual(addr string) error {
+	if looksLikeShareCode(addr) {
+		_, err := a.connectByCode(addr)
+		return err
+	}
 	host, port := parseHostPort(addr)
 	if host == "" {
 		return fmt.Errorf("escribe la dirección por Internet (100.x.y.z) o el nombre del otro equipo")

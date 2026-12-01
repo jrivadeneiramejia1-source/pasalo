@@ -57,6 +57,7 @@ type App struct {
 	nudge  chan struct{}
 	disc   *Discovery
 	remote *remoteManager
+	p2p    *codeManager
 	win    Window
 
 	integration Integration
@@ -112,6 +113,7 @@ type Device struct {
 	FP       string    `json:"-"`
 	Manual   bool      `json:"manual"`
 	Remote   bool      `json:"remote,omitempty"`
+	P2PCode  string    `json:"p2pCode,omitempty"`
 	LastSeen time.Time `json:"-"`
 }
 
@@ -194,6 +196,7 @@ type State struct {
 	Transfers    []TransferView  `json:"transfers"`
 	Integration  IntegrationView `json:"integration"`
 	Remote       RemoteView      `json:"remote"`
+	Code         CodeView        `json:"code"`
 	OpenSeq      int             `json:"openSeq"`
 	OpenMode     string          `json:"openMode"`
 	DiscoveryOK  bool            `json:"discoveryOk"`
@@ -231,6 +234,7 @@ func newApp(dataDir string) *App {
 		a.maxSpeedBytes.Store(int64(a.cfg.MaxSpeedMBps) << 20)
 	}
 	a.remote = newRemoteManager(a)
+	a.p2p = newCodeManager(a)
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		log.Printf("no pude crear %s: %v", dataDir, err)
 	}
@@ -351,6 +355,7 @@ func (a *App) snapshot() State {
 	a.mu.Unlock()
 	opts, ips, destFree := a.slowInfo(destDir)
 	remoteView := a.remote.snapshot()
+	codeView := a.p2p.snapshot()
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -381,6 +386,7 @@ func (a *App) snapshot() State {
 		Transfers:   []TransferView{},
 		Integration: a.integration.view(),
 		Remote:      remoteView,
+		Code:        codeView,
 	}
 	st.DestOptions = opts
 	for _, it := range a.selection {
@@ -690,8 +696,14 @@ func (a *App) setReceiving(v bool) {
 	if changed {
 		if v {
 			a.broadcastNow()
+			if a.p2p != nil {
+				a.p2p.startReceive(false)
+			}
 		} else {
 			a.announceStop()
+			if a.p2p != nil {
+				a.p2p.stopReceive()
+			}
 		}
 		a.touch()
 	}

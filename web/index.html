@@ -57,7 +57,7 @@ try {
     <section class="view" id="view-home" hidden>
       <div class="hero">
         <h1 tabindex="-1">Pasa archivos entre computadores</h1>
-        <p>Directo de equipo a equipo, sin subir nada a la nube. Funciona en tu Wi-Fi o por Internet entre ciudades, incluso con carpetas de más de 2 TB y pausa/reanudación automática.</p>
+        <p>Directo de equipo a equipo por <b>cualquier Wi-Fi o ciudad, sin cuentas ni inicios de sesión</b> — solo con un código corto. Soporta carpetas de más de 2 TB con pausa y reanudación automática.</p>
       </div>
 
       <div class="net-strip" id="homeNetStrip">
@@ -68,15 +68,20 @@ try {
         </div>
         <span class="ns-sep" aria-hidden="true"></span>
         <div class="ns-item">
+          <svg class="ic"><use href="icons.svg#i-globe"/></svg>
+          <span class="ns-k">Cualquier Wi-Fi</span>
+          <b class="ns-v ns-ok">Por código P2P (sin cuentas)</b>
+        </div>
+        <span class="ns-sep" aria-hidden="true"></span>
+        <div class="ns-item">
           <svg class="ic"><use href="icons.svg#i-wifi"/></svg>
           <span class="ns-k">Wi-Fi local</span>
           <span class="mono ns-v" id="homeLocalIp">—</span>
         </div>
-        <span class="ns-sep" aria-hidden="true"></span>
-        <button type="button" class="ns-item ns-btn" id="homeRemoteBtn">
+        <button type="button" class="ns-item ns-btn" id="homeRemoteBtn" hidden>
           <svg class="ic"><use href="icons.svg#i-globe"/></svg>
-          <span class="ns-k">Por Internet</span>
-          <b class="ns-v" id="homeRemoteVal">Desactivado</b>
+          <span class="ns-k">Mis equipos</span>
+          <b class="ns-v" id="homeRemoteVal">Opcional</b>
         </button>
       </div>
 
@@ -87,17 +92,17 @@ try {
             <span class="kbd-pill">Ctrl+O · Ctrl+V</span>
           </div>
           <h2>Enviar</h2>
-          <p>Elige, arrastra o pega archivos y carpetas para mandarlos a otro computador.</p>
+          <p>Elige, arrastra o pega archivos y conéctate al otro PC con un código corto.</p>
           <span class="go">Elegir archivos <svg class="ic"><use href="icons.svg#i-arrow-right"/></svg></span>
         </button>
         <button type="button" class="action action-recv" id="goRecv">
           <div class="action-top">
             <span class="bubble"><svg class="ic lg"><use href="icons.svg#i-arrow-down-to-line"/></svg></span>
-            <span class="kbd-pill" id="homeRecvBadge">Listo al abrir</span>
+            <span class="kbd-pill" id="homeRecvBadge">Genera tu código</span>
           </div>
           <h2>Recibir</h2>
-          <p>Deja este computador visible y elige en qué carpeta se guardan los archivos.</p>
-          <span class="go">Quedar listo <svg class="ic"><use href="icons.svg#i-arrow-right"/></svg></span>
+          <p>Obtén un código corto al instante para recibir desde cualquier Wi-Fi sin cuentas.</p>
+          <span class="go">Obtener código <svg class="ic"><use href="icons.svg#i-arrow-right"/></svg></span>
         </button>
       </div>
 
@@ -124,7 +129,7 @@ try {
         <button type="button" class="back" data-back aria-label="Volver"><svg class="ic lg"><use href="icons.svg#i-arrow-left"/></svg></button>
         <div>
           <h1 tabindex="-1">Enviar</h1>
-          <p>Elige, arrastra o pega (<kbd>Ctrl+V</kbd>) qué mandar y toca el equipo destino.</p>
+          <p>Elige, arrastra o pega (<kbd>Ctrl+V</kbd>) qué mandar y escribe el código del otro equipo.</p>
         </div>
       </div>
 
@@ -174,20 +179,35 @@ try {
           </div>
 
           <div id="devicesPanel">
-            <div class="remote-bar" id="sendRemoteBar" style="margin-top:0;margin-bottom:14px"></div>
-            <div class="empty" id="noDevices">
-              <div class="radar"><i></i><i></i><i></i><div class="core"><svg class="ic lg"><use href="icons.svg#i-globe"/></svg></div></div>
-              <h3 id="noDevicesTitle">Buscando equipos…</h3>
-              <p id="noDevicesDesc">Para enviar entre <b>redes Wi-Fi distintas</b>, activa <b>Por Internet</b> arriba en ambos computadores y abre <b>Recibir</b> en el otro equipo.</p>
-            </div>
-            <div class="devices" id="deviceList"></div>
-            <details class="manual" id="manual">
-              <summary><svg class="ic"><use href="icons.svg#i-link"/></svg>¿No aparece? Conéctalo con su dirección o nombre</summary>
+            <div class="code-connect" id="codeConnectBox">
+              <div class="cc-head">
+                <svg class="ic"><use href="icons.svg#i-globe"/></svg>
+                <b>Conectar por código (cualquier Wi-Fi · sin cuentas)</b>
+              </div>
+              <p class="cc-sub">Escribe el código que aparece en la pantalla <b>Recibir</b> de la otra persona.</p>
               <div class="line">
-                <input class="field mono" id="manualAddr" placeholder="Ej. 100.x.y.z (Por Internet) o pasalo-equipo" autocomplete="off" spellcheck="false">
+                <input class="field mono code-input" id="codeInput" placeholder="Ej. 482-sol-mar" autocomplete="off" spellcheck="false">
+                <button type="button" class="btn btn-primary" id="codeGo">Conectar</button>
+              </div>
+            </div>
+
+            <div class="devices" id="deviceList"></div>
+
+            <div class="empty compact-empty" id="noDevices">
+              <div class="radar sm"><i></i><i></i><i></i><div class="core"><svg class="ic"><use href="icons.svg#i-wifi"/></svg></div></div>
+              <h3 id="noDevicesTitle">Escribe el código del otro equipo arriba</h3>
+              <p id="noDevicesDesc">No necesita tu cuenta ni iniciar sesión. Si ambos están en el mismo Wi-Fi, también aparecerá solo aquí.</p>
+            </div>
+
+            <div class="remote-bar" id="sendRemoteBar" hidden></div>
+
+            <details class="manual" id="manual">
+              <summary><svg class="ic"><use href="icons.svg#i-link"/></svg>Otras opciones: conectar por IP o «Mis equipos»</summary>
+              <div class="line">
+                <input class="field mono" id="manualAddr" placeholder="Ej. 192.168.1.25 o 100.x.y.z" autocomplete="off" spellcheck="false">
                 <button type="button" class="btn btn-ghost" id="manualGo">Conectar</button>
               </div>
-              <p class="hint">Para <b>Wi-Fi diferentes</b> usa la dirección verde <b>Por Internet (100.x.y.z)</b> que sale en la pantalla Recibir del otro equipo. Las <span class="mono">192.168.x.x</span> solo sirven en el mismo Wi-Fi.</p>
+              <p class="hint">También puedes vincular tus propios computadores permanentemente desde <b>Ajustes → Mis propios equipos</b>.</p>
             </details>
           </div>
 
@@ -246,7 +266,7 @@ try {
         <button type="button" class="back" data-back aria-label="Volver"><svg class="ic lg"><use href="icons.svg#i-arrow-left"/></svg></button>
         <div>
           <h1 tabindex="-1">Recibir</h1>
-          <p>Elige dónde se guardan los archivos y deja esta pantalla abierta.</p>
+          <p>Comparte tu código corto con quien te va a enviar archivos — sin iniciar sesión en nada.</p>
         </div>
       </div>
 
@@ -265,9 +285,20 @@ try {
         <div class="card rx-status" id="rxStatus">
           <div class="radar coral" id="rxRadar"><i></i><i></i><i></i><div class="core"><svg class="ic lg"><use href="icons.svg#i-arrow-down-to-line"/></svg></div></div>
           <h2 id="rxTitle">Listo para recibir</h2>
-          <p class="as" id="rxAs">Los otros equipos te ven como <b id="rxName"></b></p>
+          <p class="as" id="rxAs">Este computador es <b id="rxName"></b></p>
+
+          <div class="rx-code-card" id="rxCodeCard">
+            <div class="rc-lbl"><svg class="ic"><use href="icons.svg#i-globe"/></svg>Código para recibir (cualquier Wi-Fi · sin cuentas)</div>
+            <div class="rc-val mono" id="rxCodeVal">···</div>
+            <div class="rc-btns">
+              <button type="button" class="btn btn-coral btn-sm" id="rxCopyCode"><svg class="ic"><use href="icons.svg#i-copy"/></svg>Copiar código</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="rxRotateCode" title="Generar un código nuevo"><svg class="ic"><use href="icons.svg#i-refresh-cw"/></svg>Nuevo</button>
+            </div>
+            <p class="rc-hint">Envía este código por WhatsApp a la otra persona. Solo funciona mientras esta pantalla esté activa.</p>
+          </div>
+
           <div class="ips" id="rxIps"></div>
-          <div class="remote-bar" id="rxRemoteBar" style="width:100%"></div>
+          <div class="remote-bar" id="rxRemoteBar" style="width:100%" hidden></div>
           <div class="rx-actions">
             <button type="button" class="btn btn-ghost" id="rxToggle">Dejar de recibir</button>
           </div>
@@ -395,8 +426,8 @@ try {
     </div>
 
     <div class="set-sec" id="setRemote">
-      <h3>Por Internet (otra ciudad / otro Wi-Fi)</h3>
-      <p class="muted">Conecta computadores lejanos directamente (con Tailscale integrado dentro de Pásalo, sin instalar nada aparte). Soporta archivos de más de 2 TB con reanudación automática.</p>
+      <h3>Mis propios equipos (Tailscale opcional)</h3>
+      <p class="muted">Para enviarle archivos a <b>otras personas</b> en cualquier Wi-Fi no necesitas esto: usa el <b>Código P2P</b> en Enviar / Recibir (sin cuentas). Activa Tailscale solo si quieres que <b>tus propios computadores</b> aparezcan siempre en la lista sin escribir código.</p>
       <div id="remOff" style="margin-top:12px">
         <button type="button" class="btn btn-primary" id="remEnable"><svg class="ic"><use href="icons.svg#i-globe"/></svg>Activar conexión por Internet</button>
       </div>
