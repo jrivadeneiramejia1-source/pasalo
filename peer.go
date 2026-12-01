@@ -706,14 +706,20 @@ func (a *App) cancelTransfer(id string) {
 		return
 	}
 	t.canceled.Store(true)
+	t.paused.Store(false)
 	a.mu.Lock()
 	hook, cancel := t.cancelHook, t.cancel
+	wasPaused := t.Status == "paused"
+	t.cancelHook = nil
 	a.mu.Unlock()
 	if hook != nil {
 		hook() // avisa al otro equipo antes de cortar la conexión
 	}
 	if cancel != nil {
 		cancel()
+	}
+	if wasPaused {
+		a.setStatus(t, "canceled", "Cancelaste el envío")
 	}
 }
 

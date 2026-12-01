@@ -206,3 +206,52 @@ func TestUISettingsAndDropFilesEndpoint(t *testing.T) {
 	// Limpiar carpeta temporal creada por el test
 	_ = os.RemoveAll(filepath.Dir(snap.Selection[0].Path))
 }
+
+func TestCancelPausedTransfer(t *testing.T) {
+	oldChunk := transferChunkSize
+	transferChunkSize = 512 << 10
+	defer func() { transferChunkSize = oldChunk }()
+
+	tx := newTestApp(t, "EmisorCancelaPausa")
+	rx := newTestApp(t, "ReceptorCancelaPausa")
+	rx.setAskConfirm(false)
+	rx.setReceiving(true)
+	tx.setMaxSpeed(2)
+
+	srcDir := t.TempDir()
+	big := filepath.Join(srcDir, "cancelar-pausa.bin")
+	data := make([]byte, 3<<20)
+	if err := os.WriteFile(big, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tx.addPaths([]string{big})
+	if err := tx.addManual(fmt.Sprintf("127.0.0.1:%d", rx.peerPort)); err != nil {
+		t.Fatal(err)
+	}
+	tx.mu.Lock()
+	var devID string
+	for id := range tx.devices {
+		devID = id
+	}
+	tx.mu.Unlock()
+
+	tr, err := tx.startSend(devID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "envío activo", func() bool {
+		return transferStatus(tx, tr.ID) == "active" && tr.done.Load() >= 256<<10
+	})
+	if err := tx.pauseTransfer(tr.ID); err != nil {
+		t.Fatalf("pauseTransfer: %v", err)
+	}
+	waitFor(t, "pausado", func() bool {
+		return transferStatus(tx, tr.ID) == "paused"
+	})
+
+	// Cancelar mientras está pausado debe pasar inmediatamente a "canceled"
+	tx.cancelTransfer(tr.ID)
+	waitFor(t, "cancelado tras pausa", func() bool {
+		return transferStatus(tx, tr.ID) == "canceled"
+	})
+}

@@ -418,6 +418,9 @@ func (t *Transfer) view(now time.Time) TransferView {
 			t.sampleT, t.sampleB = now, done
 		} else if dt := now.Sub(t.sampleT); dt >= 400*time.Millisecond {
 			inst := float64(done-t.sampleB) / dt.Seconds()
+			if inst < 0 {
+				inst = 0
+			}
 			if t.speed == 0 {
 				t.speed = inst
 			} else {
@@ -447,7 +450,7 @@ func (t *Transfer) view(now time.Time) TransferView {
 		Current: t.Current, Speed: t.speed, SpeedHistory: hist, ETA: eta,
 		Started: t.Started.UnixMilli(), Dest: t.Dest,
 		CanReveal: t.Reveal != "",
-		CanResume: t.Dir == "send" && (t.Status == "paused" || t.Status == "error") && len(t.items) > 0 && t.DeviceID != "",
+		CanResume: t.Dir == "send" && (t.Status == "paused" || t.Status == "error") && len(t.items) > 0 && (t.DeviceID != "" || t.peerDev.Addr != ""),
 	}
 	if !t.Ended.IsZero() {
 		v.Ended = t.Ended.UnixMilli()

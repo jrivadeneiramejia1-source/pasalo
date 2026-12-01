@@ -807,9 +807,25 @@ async function pasteFromClipboard() {
   }
 }
 
-async function uploadDroppedFiles(fileList) {
-  const files = [...fileList];
-  if (!files.length) return;
+async function uploadDroppedFiles(dt) {
+  const items = dt?.items ? [...dt.items] : [];
+  const files = [];
+  let hadDir = false;
+  if (items.length) {
+    for (const item of items) {
+      if (item.kind !== "file") continue;
+      const entry = typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null;
+      if (entry && entry.isDirectory) { hadDir = true; continue; }
+      const f = item.getAsFile();
+      if (f) files.push(f);
+    }
+  } else if (dt?.files) {
+    files.push(...dt.files);
+  }
+  if (!files.length) {
+    if (hadDir) toast("Para enviar carpetas usa Ctrl+C y Ctrl+V desde el Explorador o el botón Carpeta.", "info", 5500);
+    return;
+  }
   const maxOne = 100 * 1024 * 1024;
   const big = files.find((f) => f.size > maxOne);
   if (big) {
@@ -817,16 +833,7 @@ async function uploadDroppedFiles(fileList) {
     return;
   }
   const fd = new FormData();
-  let count = 0;
-  for (const f of files) {
-    if (f.size === 0 && !f.type && !f.name.includes(".")) continue; // probable carpeta
-    fd.append("file", f, f.name);
-    count++;
-  }
-  if (count === 0) {
-    toast("Para enviar carpetas usa Ctrl+C y Ctrl+V desde el Explorador o el botón Carpeta.", "info", 5500);
-    return;
-  }
+  for (const f of files) fd.append("file", f, f.name);
   try {
     const r = await fetch("/api/files/drop", {
       method: "POST",
@@ -836,7 +843,8 @@ async function uploadDroppedFiles(fileList) {
     let j = {};
     try { j = await r.json(); } catch { /* sin cuerpo */ }
     if (!r.ok) throw new Error(j.error || "No pude agregar los archivos arrastrados.");
-    toast(`Se ${j.added === 1 ? "agregó 1 archivo" : "agregaron " + j.added + " archivos"}.`, "ok");
+    const extra = hadDir ? " (las carpetas se agregan con Ctrl+V o el botón Carpeta)" : "";
+    toast(`Se ${j.added === 1 ? "agregó 1 archivo" : "agregaron " + j.added + " archivos"}${extra}.`, "ok");
     if (view !== "send") go("send");
   } catch (e) {
     toast(e.message, "error", 6000);
@@ -1066,8 +1074,8 @@ function bind() {
     e.preventDefault();
     dragDepth = 0;
     setDragUI(false);
-    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
-      uploadDroppedFiles(e.dataTransfer.files);
+    if (e.dataTransfer && ((e.dataTransfer.items && e.dataTransfer.items.length) || (e.dataTransfer.files && e.dataTransfer.files.length))) {
+      uploadDroppedFiles(e.dataTransfer);
     }
   });
 

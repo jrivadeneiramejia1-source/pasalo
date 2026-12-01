@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -27,8 +28,15 @@ const cfHDrop = 15
 func clipboardFilePaths() ([]string, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	r, _, _ := pOpenClipboard.Call(0)
-	if r == 0 {
+	var opened bool
+	for try := 0; try < 5; try++ {
+		if r, _, _ := pOpenClipboard.Call(0); r != 0 {
+			opened = true
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !opened {
 		return nil, nil
 	}
 	defer pCloseClipboard.Call()
