@@ -355,28 +355,34 @@ async function copyText(text, label = "Copiado al portapapeles.") {
 
 function renderRemoteBar(el, mode) {
   const r = st.remote || { state: "off" };
-  const sig = JSON.stringify([r.state, r.ip || "", r.account || "", r.error || "", mode]);
+  const sig = JSON.stringify([r.state, r.ip || "", r.account || "", r.error || "", r.peersCount || 0, r.onlinePeers || 0, mode]);
   if (el.dataset.sig === sig) return;
   el.dataset.sig = sig;
-  el.className = "remote-bar" + (r.state === "connected" ? " is-ok" : r.state === "needs_login" ? " is-warn" : "");
+  const noPeers = r.state === "connected" && mode === "send" && !r.peersCount;
+  el.className = "remote-bar" + (noPeers ? " is-warn" : r.state === "connected" ? " is-ok" : r.state === "needs_login" ? " is-warn" : "");
   if (r.state === "off") {
-    el.innerHTML = `<div class="grow"><b>¿El otro equipo está en otro Wi-Fi o ciudad?</b><span>Activa la conexión por Internet (integrada, sin instalar nada).</span></div>
-      <button type="button" class="btn btn-ghost btn-sm" data-rem="enable">${ic("globe")}Activar por Internet</button>`;
+    el.innerHTML = `<div class="grow"><b>Enviar / recibir entre Wi-Fi diferentes</b><span>Activa «Por Internet» en ambos computadores (sin instalar nada aparte).</span></div>
+      <button type="button" class="btn btn-primary btn-sm" data-rem="enable">${ic("globe")}Activar por Internet</button>`;
   } else if (r.state === "starting") {
     el.innerHTML = `${ic("loader-circle", "spin")}<div class="grow"><b>Conectando por Internet…</b><span>Preparando túnel cifrado directo.</span></div>
       <button type="button" class="btn btn-quiet btn-sm" data-rem="disable">Cancelar</button>`;
   } else if (r.state === "needs_login") {
-    el.innerHTML = `<div class="grow"><b>Inicia sesión una vez para conectar por Internet</b><span>Usa la misma cuenta gratuita en ambos computadores.</span></div>
+    el.innerHTML = `<div class="grow"><b>Inicia sesión una vez para conectar por Internet</b><span>Usa la <b>misma cuenta gratuita</b> en los dos computadores.</span></div>
       <button type="button" class="btn btn-primary btn-sm" data-rem="open-auth">${ic("external-link")}Iniciar sesión</button>`;
   } else if (r.state === "connected") {
-    const info = mode === "recv"
-      ? `Dirección remota: <span class="mono">${esc(r.ip || "")}</span>${r.account ? " · " + esc(r.account) : ""}`
-      : `Buscando también tus equipos remotos${r.account ? " (" + esc(r.account) + ")" : ""}`;
-    el.innerHTML = `<div class="grow"><b>Conectado por Internet</b><span>${info}</span></div>` +
+    let info;
+    if (mode === "recv") {
+      info = `Tu dirección por Internet: <span class="mono">${esc(r.ip || "")}</span>${r.account ? " · " + esc(r.account) : ""}`;
+    } else if (!r.peersCount) {
+      info = `Aún no hay otro equipo vinculado a ${r.account ? "<b>" + esc(r.account) + "</b>" : "tu cuenta"}. En el otro PC activa «Por Internet» con la misma cuenta.`;
+    } else {
+      info = `Cuenta ${r.account ? "<b>" + esc(r.account) + "</b> · " : ""}${plural(r.peersCount, "equipo vinculado", "equipos vinculados")} (${r.onlinePeers || 0} en línea).`;
+    }
+    el.innerHTML = `<div class="grow"><b>${noPeers ? "Falta vincular el otro computador" : "Conectado por Internet"}</b><span>${info}</span></div>` +
       (mode === "recv" && r.ip ? `<button type="button" class="btn btn-ghost btn-sm" data-copy="${esc(r.ip)}">${ic("copy")}Copiar IP</button>` : `<button type="button" class="btn btn-quiet btn-sm" data-open-settings>Ajustes</button>`);
   } else {
     el.innerHTML = `<div class="grow"><b>No se pudo conectar por Internet</b><span>${esc(r.error || "Intenta de nuevo.")}</span></div>
-      <button type="button" class="btn btn-ghost btn-sm" data-rem="enable">Reintentar</button>`;
+      <button type="button" class="btn btn-primary btn-sm" data-rem="enable">Reintentar</button>`;
   }
 }
 
@@ -579,15 +585,32 @@ function renderSend() {
   setHidden($("#devicesPanel"), !!t);
   setHidden($("#tpSend"), !t);
   setHidden($("#scanLine"), !!t);
+  setHidden($("#btnRescan"), !!t);
   if (t) return renderSendPanel(t);
 
   reconcile($("#deviceList"), st.devices, (d) => d.id, makeDevice, updateDevice);
   setHidden($("#noDevices"), st.devices.length > 0);
   renderRemoteBar($("#sendRemoteBar"), "send");
+  const r = st.remote || { state: "off" };
+  if (st.devices.length === 0) {
+    if (r.state === "connected" && !r.peersCount) {
+      setText($("#noDevicesTitle"), "Conecta el otro computador a la misma cuenta");
+      $("#noDevicesDesc").innerHTML = "Este equipo ya está listo <b>Por Internet</b>, pero aún no hay otro PC en tu cuenta. En el otro computador abre <b>Pásalo</b>, activa <b>Por Internet</b> con la misma cuenta y pulsa <b>Recibir</b>.";
+    } else if (r.state === "connected") {
+      setText($("#noDevicesTitle"), "Buscando equipos por Internet y Wi-Fi…");
+      $("#noDevicesDesc").innerHTML = "En el otro computador abre <b>Pásalo</b>, verifica que <b>Por Internet</b> esté verde y pulsa <b>Recibir</b>. Aparecerá aquí automáticamente (o pulsa <b>Buscar</b> arriba).";
+    } else if (r.state === "needs_login") {
+      setText($("#noDevicesTitle"), "Falta iniciar sesión Por Internet");
+      $("#noDevicesDesc").innerHTML = "Pulsa <b>Iniciar sesión</b> arriba (una sola vez) con la misma cuenta gratuita en ambos computadores para encontrarte desde cualquier Wi-Fi o ciudad.";
+    } else {
+      setText($("#noDevicesTitle"), "Activa «Por Internet» para otro Wi-Fi");
+      $("#noDevicesDesc").innerHTML = "Si el otro computador está en <b>otro Wi-Fi o ciudad</b>, pulsa <b>Activar por Internet</b> arriba en ambos equipos y abre <b>Recibir</b> allá.";
+    }
+  }
   const line = $("#scanLine");
-  if (!st.discoveryOk && st.remote?.state !== "connected") {
-    line.innerHTML = "Búsqueda automática no disponible";
-    line.title = "Otro programa usa el puerto de búsqueda. Conecta con la dirección IP o activa Por Internet.";
+  if (!st.discoveryOk && r.state !== "connected") {
+    line.innerHTML = "Búsqueda local no disponible";
+    line.title = "Activa Por Internet arriba o conecta con la dirección IP.";
   } else if (line.firstChild?.className !== "scan-dot") {
     line.innerHTML = '<span class="scan-dot"></span>Buscando…';
     line.removeAttribute("title");
@@ -664,9 +687,9 @@ function renderReceive() {
     ips.dataset.sig = sig;
     let html = "";
     if (remIp) {
-      html += `<button type="button" class="chip-ip remote mono" data-copy="${esc(remIp)}" title="Dirección por Internet (clic para copiar)">${ic("copy")}Internet: ${esc(remIp)}</button>`;
+      html += `<button type="button" class="chip-ip remote mono" data-copy="${esc(remIp)}" title="Usa esta dirección desde otro Wi-Fi o ciudad (clic para copiar)">${ic("copy")}Por Internet: ${esc(remIp)}</button>`;
     }
-    html += labels.map((l) => `<button type="button" class="chip-ip mono" data-copy="${esc(l)}" title="Dirección en tu Wi-Fi local (clic para copiar)">${ic("copy")}${esc(l)}</button>`).join("");
+    html += labels.map((l) => `<button type="button" class="chip-ip mono" data-copy="${esc(l)}" title="Solo funciona si ambos equipos están en el mismo Wi-Fi">${ic("copy")}Solo mismo Wi-Fi: ${esc(l)}</button>`).join("");
     ips.innerHTML = html || '<span class="faint">Sin conexión a una red</span>';
   }
   renderRemoteBar($("#rxRemoteBar"), "recv");
@@ -916,13 +939,34 @@ function bind() {
     if (e.target.closest("[data-open-settings]")) { openSettings("setRemote"); }
   });
 
+  $("#btnRescan").onclick = async () => {
+    const b = $("#btnRescan");
+    const icon = $("svg", b);
+    if (icon) icon.classList.add("spin");
+    b.disabled = true;
+    await act("scan/now");
+    setTimeout(() => {
+      if (icon) icon.classList.remove("spin");
+      b.disabled = false;
+    }, 900);
+  };
+
   const manual = async () => {
     const v = $("#manualAddr").value.trim();
-    if (!v) { toast("Escribe la dirección del otro equipo.", "info"); return; }
-    $("#manualGo").disabled = true;
-    const r = await act("manual", { addr: v });
-    $("#manualGo").disabled = false;
-    if (r) { toast("Equipo encontrado.", "ok"); $("#manualAddr").value = ""; }
+    if (!v) { toast("Escribe la dirección por Internet (100.x.y.z) o el nombre del otro equipo.", "info"); return; }
+    const b = $("#manualGo");
+    b.disabled = true;
+    setText(b, "Buscando…");
+    try {
+      await api("manual", { addr: v });
+      toast("Equipo encontrado y agregado a la lista.", "ok");
+      $("#manualAddr").value = "";
+    } catch (e) {
+      toast(e.message, "error", 7500);
+    } finally {
+      b.disabled = false;
+      setText(b, "Conectar");
+    }
   };
   $("#manualGo").onclick = manual;
   $("#manualAddr").addEventListener("keydown", (e) => { if (e.key === "Enter") manual(); });

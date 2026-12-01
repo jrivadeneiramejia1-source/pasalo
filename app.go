@@ -389,7 +389,7 @@ func (a *App) snapshot() State {
 	for id, d := range a.devices {
 		ttl := deviceTTL
 		if d.Remote {
-			ttl = 15 * time.Second
+			ttl = remoteDeviceTTL
 		}
 		if now.Sub(d.LastSeen) > ttl {
 			delete(a.devices, id)

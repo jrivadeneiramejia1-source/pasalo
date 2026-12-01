@@ -23,7 +23,7 @@ jobs:
       - name: Compilar para Windows
         run: |
           mkdir -p dist
-          VER="2.1.1"
+          VER="2.1.2"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
           fi

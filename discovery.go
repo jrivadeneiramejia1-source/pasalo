@@ -253,10 +253,27 @@ func (a *App) discoveryLoop(d *Discovery) {
 				go a.pollManual(m)
 			}
 			if a.remote != nil {
-				a.remote.scanPeers()
+				a.remote.scanPeers(false)
 			}
 		}
 		a.pruneDevices()
+	}
+}
+
+// scanNow fuerza una búsqueda inmediata en red local y por Internet.
+func (a *App) scanNow() {
+	a.mu.Lock()
+	manual := make([]string, 0, len(a.manual))
+	for m := range a.manual {
+		manual = append(manual, m)
+	}
+	a.mu.Unlock()
+	a.broadcastNow()
+	for _, m := range manual {
+		go a.pollManual(m)
+	}
+	if a.remote != nil {
+		a.remote.scanPeers(true)
 	}
 }
 
@@ -266,7 +283,7 @@ func (a *App) pruneDevices() {
 	for id, dv := range a.devices {
 		ttl := deviceTTL
 		if dv.Remote {
-			ttl = 15 * time.Second
+			ttl = remoteDeviceTTL
 		}
 		if time.Since(dv.LastSeen) > ttl {
 			delete(a.devices, id)
@@ -279,10 +296,17 @@ func (a *App) pruneDevices() {
 	}
 }
 
-// ---------------------------------------------------------------- equipos escritos a mano (IP)
+// ---------------------------------------------------------------- equipos escritos a mano (IP o nombre)
 
 func parseHostPort(s string) (host string, port int) {
-	s = strings.TrimSpace(s)
+	s = strings.TrimSpace(strings.Trim(s, `"'`))
+	low := strings.ToLower(s)
+	for _, pref := range []string{"por internet:", "internet:", "wi-fi local:", "wifi local:", "wifi:", "solo mismo wi-fi:", "lan:"} {
+		if strings.HasPrefix(low, pref) {
+			s = strings.TrimSpace(s[len(pref):])
+			break
+		}
+	}
 	s = strings.TrimPrefix(strings.TrimPrefix(s, "https://"), "http://")
 	s = strings.TrimSuffix(s, "/")
 	if h, p, err := net.SplitHostPort(s); err == nil {
@@ -301,17 +325,7 @@ type probeResult struct {
 	remote bool
 }
 
-func (a *App) probe(host string, port int) (*probeResult, error) {
-	useRemote := a.remote != nil && a.remote.connected() && isTailscaleHost(host)
-	if useRemote {
-		pr, err := a.remote.probeRemotePeer(host, port)
-		if err == nil {
-			pr.remote = true
-			return pr, nil
-		}
-		return nil, err
-	}
-
+func (a *App) probeLAN(host string, port int, timeout time.Duration) (*probeResult, error) {
 	ports := []int{port}
 	if port == 0 {
 		ports = ports[:0]
@@ -323,7 +337,7 @@ func (a *App) probe(host string, port int) (*probeResult, error) {
 		r   *probeResult
 		err error
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	ch := make(chan res, len(ports))
 	for _, p := range ports {
@@ -357,27 +371,92 @@ func (a *App) probe(host string, port int) (*probeResult, error) {
 	return nil, last
 }
 
-// addManual intenta conectar con una IP escrita por la persona (LAN o remota 100.x.y.z).
+func (a *App) probe(host string, port int) (*probeResult, error) {
+	return a.probeWithTimeout(host, port, remoteProbeManualWait)
+}
+
+func (a *App) probeWithTimeout(host string, port int, remoteTimeout time.Duration) (*probeResult, error) {
+	useRemote := a.remote != nil && a.remote.connected() && isTailscaleHost(host)
+	if useRemote {
+		pr, err := a.remote.probeRemotePeer(host, port, remoteTimeout)
+		if err == nil {
+			pr.remote = true
+			return pr, nil
+		}
+		// Respaldo: si el otro equipo usa Tailscale del sistema y no está en nuestra red embebida, intentar dialer del SO.
+		if lpr, lerr := a.probeLAN(host, port, 2500*time.Millisecond); lerr == nil {
+			return lpr, nil
+		}
+		return nil, err
+	}
+	return a.probeLAN(host, port, 3000*time.Millisecond)
+}
+
+// addManual intenta conectar con una IP o nombre escrito por la persona (remoto 100.x.y.z o LAN).
 func (a *App) addManual(addr string) error {
 	host, port := parseHostPort(addr)
 	if host == "" {
-		return fmt.Errorf("escribe la dirección que aparece en el otro equipo, por ejemplo 192.168.1.25 o 100.x.y.z")
+		return fmt.Errorf("escribe la dirección por Internet (100.x.y.z) o el nombre del otro equipo")
 	}
 	if ip := net.ParseIP(host); ip == nil && strings.ContainsAny(host, " /\\") {
 		return fmt.Errorf("esa dirección no es válida")
 	}
-	pr, err := a.probe(host, port)
-	if err != nil {
-		if isTailscaleHost(host) && (a.remote == nil || !a.remote.connected()) {
-			return fmt.Errorf("para conectar a %s primero activa «Enviar por Internet» en ambos equipos", host)
-		}
-		return fmt.Errorf("no encontré Pásalo en %s. Revisa que esté abierto allá y conectado a la red", host)
+
+	remoteOn := a.remote != nil && a.remote.connected()
+	rv := RemoteView{}
+	if a.remote != nil {
+		rv = a.remote.snapshot()
 	}
+
+	// Si Por Internet está activo, intentar resolver por IP 100.x.y.z o nombre de equipo dentro de la cuenta.
+	var resolved resolvedRemotePeer
+	if remoteOn {
+		resolved = a.remote.resolvePeer(host)
+		if resolved.Self {
+			return fmt.Errorf("esa es la dirección por Internet de este mismo equipo")
+		}
+		if resolved.Found && resolved.IP != "" {
+			host = resolved.IP
+		}
+	}
+
+	pr, err := a.probeWithTimeout(host, port, remoteProbeManualWait)
+	if err != nil {
+		// Diagnóstico claro según el tipo de dirección y si Por Internet está activo.
+		if isPrivateLANIP(host) {
+			if remoteOn {
+				return fmt.Errorf("%s es una dirección de Wi-Fi local (solo sirve en la misma red). Para enviar a otro Wi-Fi usa la dirección verde «Por Internet» (100.x.y.z) del otro equipo", host)
+			}
+			return fmt.Errorf("%s es una dirección de Wi-Fi local (solo sirve en la misma red). Como están en redes distintas, pulsa «Activar por Internet» en ambos computadores y usa la dirección 100.x.y.z (o aparecerá solo)", host)
+		}
+		if isTailscaleHost(host) {
+			if !remoteOn {
+				return fmt.Errorf("para conectar a %s entre redes distintas primero pulsa «Activar por Internet» en ambos equipos e inicia sesión con la misma cuenta", host)
+			}
+			if !resolved.Found {
+				acct := ""
+				if rv.Account != "" {
+					acct = " (" + rv.Account + ")"
+				}
+				return fmt.Errorf("la dirección %s no aparece en tu cuenta por Internet%s. Revisa que ambos computadores hayan iniciado sesión con la misma cuenta", host, acct)
+			}
+			lowErr := strings.ToLower(err.Error())
+			if strings.Contains(lowErr, "connection refused") {
+				return fmt.Errorf("encontré %s en tu red por Internet, pero Pásalo no está abierto allá con «Por Internet» activo", host)
+			}
+			return fmt.Errorf("no respondió %s por Internet (tiempo agotado). Revisa que el otro computador esté encendido, con Pásalo abierto y «Por Internet» activado", host)
+		}
+		if !remoteOn {
+			return fmt.Errorf("no encontré Pásalo en %s. Si el otro equipo está en otro Wi-Fi, pulsa «Activar por Internet» en ambos computadores", host)
+		}
+		return fmt.Errorf("no encontré Pásalo en %s. Revisa que esté abierto allá en modo Recibir y con «Por Internet» activo", host)
+	}
+
 	if pr.info.ID == a.cfg.DeviceID {
 		return fmt.Errorf("esa es la dirección de este mismo equipo")
 	}
 	if !pr.info.Receiving {
-		return fmt.Errorf("%s está abierto pero no en modo Recibir. Pulsa Recibir allá", cleanName(pr.info.Name))
+		return fmt.Errorf("%s está conectado, pero aún no ha pulsado «Recibir». Pulsa Recibir en el otro equipo", cleanName(pr.info.Name))
 	}
 	a.mu.Lock()
 	a.manual[net.JoinHostPort(host, strconv.Itoa(pr.port))] = true
@@ -388,7 +467,7 @@ func (a *App) addManual(addr string) error {
 
 func (a *App) pollManual(hostport string) {
 	host, port := parseHostPort(hostport)
-	pr, err := a.probe(host, port)
+	pr, err := a.probeWithTimeout(host, port, remoteProbeScanWait)
 	if err != nil || !pr.info.Receiving {
 		return
 	}

@@ -877,7 +877,7 @@ func newPeerClientWithDialer(verify func(fp string) error, dialFn func(ctx conte
 		},
 		TLSNextProto:        map[string]func(string, *tls.Conn) http.RoundTripper{},
 		DialContext:         dialFn,
-		TLSHandshakeTimeout: 12 * time.Second,
+		TLSHandshakeTimeout: 20 * time.Second,
 		MaxIdleConnsPerHost: 8,
 		MaxConnsPerHost:     8,
 		IdleConnTimeout:     60 * time.Second,
@@ -1276,7 +1276,7 @@ func describeSendError(err error) string {
 	case strings.Contains(msg, "huella"):
 		return "El equipo cambió de identidad. Vuelve a buscarlo en la lista."
 	case errors.As(err, &ne) && ne.Timeout():
-		return "No pude conectar con el otro equipo (se acabó el tiempo). ¿Siguen en la misma red? Revisa el Firewall de Windows."
+		return "No pude conectar con el otro equipo (se acabó el tiempo). Revisa que ambos tengan buena conexión y «Por Internet» activo si están en distintos Wi-Fi."
 	case strings.Contains(msg, "connection refused"), strings.Contains(msg, "actively refused"):
 		return "El otro equipo rechazó la conexión. ¿Sigue abierto Pásalo en modo Recibir?"
 	case strings.Contains(msg, "no pude leer"), strings.Contains(msg, "no pudo guardar"):

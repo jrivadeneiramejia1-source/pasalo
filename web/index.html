@@ -170,23 +170,24 @@ try {
             <span class="num">2</span>
             <span class="grow">A quién</span>
             <span class="scan-line" id="scanLine"><span class="scan-dot"></span>Buscando…</span>
+            <button type="button" class="btn btn-quiet btn-sm rescan-btn" id="btnRescan" title="Buscar equipos ahora"><svg class="ic"><use href="icons.svg#i-refresh-cw"/></svg>Buscar</button>
           </div>
 
           <div id="devicesPanel">
+            <div class="remote-bar" id="sendRemoteBar" style="margin-top:0;margin-bottom:14px"></div>
             <div class="empty" id="noDevices">
-              <div class="radar"><i></i><i></i><i></i><div class="core"><svg class="ic lg"><use href="icons.svg#i-wifi"/></svg></div></div>
-              <h3>Buscando equipos…</h3>
-              <p>En el otro computador abre <b>Pásalo</b> y pulsa <b>Recibir</b>. Si está en otra ciudad, activa <b>Por Internet</b> abajo.</p>
+              <div class="radar"><i></i><i></i><i></i><div class="core"><svg class="ic lg"><use href="icons.svg#i-globe"/></svg></div></div>
+              <h3 id="noDevicesTitle">Buscando equipos…</h3>
+              <p id="noDevicesDesc">Para enviar entre <b>redes Wi-Fi distintas</b>, activa <b>Por Internet</b> arriba en ambos computadores y abre <b>Recibir</b> en el otro equipo.</p>
             </div>
             <div class="devices" id="deviceList"></div>
-            <div class="remote-bar" id="sendRemoteBar"></div>
             <details class="manual" id="manual">
-              <summary><svg class="ic"><use href="icons.svg#i-link"/></svg>¿No aparece? Conéctalo con su dirección</summary>
+              <summary><svg class="ic"><use href="icons.svg#i-link"/></svg>¿No aparece? Conéctalo con su dirección o nombre</summary>
               <div class="line">
-                <input class="field mono" id="manualAddr" placeholder="Ej. 192.168.1.25 o 100.x.y.z" inputmode="decimal" autocomplete="off" spellcheck="false">
+                <input class="field mono" id="manualAddr" placeholder="Ej. 100.x.y.z (Por Internet) o pasalo-equipo" autocomplete="off" spellcheck="false">
                 <button type="button" class="btn btn-ghost" id="manualGo">Conectar</button>
               </div>
-              <p class="hint">La dirección aparece en la pantalla <b>Recibir</b> del otro equipo.</p>
+              <p class="hint">Para <b>Wi-Fi diferentes</b> usa la dirección verde <b>Por Internet (100.x.y.z)</b> que sale en la pantalla Recibir del otro equipo. Las <span class="mono">192.168.x.x</span> solo sirven en el mismo Wi-Fi.</p>
             </details>
           </div>
 

@@ -24,25 +24,34 @@ import (
 	"tailscale.com/tsnet"
 )
 
+const (
+	remoteDeviceTTL        = 35 * time.Second
+	remoteProbeManualWait  = 12 * time.Second
+	remoteProbeScanWait    = 9 * time.Second
+	remoteScanMinInterval  = 3 * time.Second
+)
+
 // RemoteView describe el estado de la red remota embebida (Tailscale / tsnet)
 // que permite enviar archivos entre distintos Wi-Fi y ciudades sin instalar nada aparte.
 type RemoteView struct {
-	State   string `json:"state"`             // off | starting | needs_login | connected | error
-	IP      string `json:"ip,omitempty"`      // 100.x.y.z
-	DNSName string `json:"dnsName,omitempty"` // pasalo-equipo.tailxxxx.ts.net
-	Account string `json:"account,omitempty"` // correo / cuenta conectada
-	AuthURL string `json:"authUrl,omitempty"` // enlace de inicio de sesión único en navegador
-	Error   string `json:"error,omitempty"`
+	State       string `json:"state"`                 // off | starting | needs_login | connected | error
+	IP          string `json:"ip,omitempty"`          // 100.x.y.z
+	DNSName     string `json:"dnsName,omitempty"`     // pasalo-equipo.tailxxxx.ts.net
+	Account     string `json:"account,omitempty"`     // correo / cuenta conectada
+	AuthURL     string `json:"authUrl,omitempty"`     // enlace de inicio de sesión único en navegador
+	Error       string `json:"error,omitempty"`
+	PeersCount  int    `json:"peersCount,omitempty"`  // otros equipos vinculados a la misma cuenta
+	OnlinePeers int    `json:"onlinePeers,omitempty"` // equipos en línea en la cuenta
 }
 
 type remoteManager struct {
-	mu       sync.Mutex
-	app      *App
-	view     RemoteView
-	srv      *tsnet.Server
-	lc       *local.Client
-	httpSrv  *http.Server
-	cancel   context.CancelFunc
+	mu        sync.Mutex
+	app       *App
+	view      RemoteView
+	srv       *tsnet.Server
+	lc        *local.Client
+	httpSrv   *http.Server
+	cancel    context.CancelFunc
 	listening bool
 	scanning  bool
 	lastScan  time.Time
@@ -123,14 +132,36 @@ func sanitizeRemoteHostname(name string) string {
 	return s
 }
 
-var tailscalePrefix = netip.MustParsePrefix("100.64.0.0/10")
+var (
+	tailscaleV4Prefix = netip.MustParsePrefix("100.64.0.0/10")
+	tailscaleV6Prefix = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+	lanPrefixes       = []netip.Prefix{
+		netip.MustParsePrefix("192.168.0.0/16"),
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("169.254.0.0/16"),
+	}
+)
 
 func isTailscaleHost(host string) bool {
 	if addr, err := netip.ParseAddr(host); err == nil {
-		return tailscalePrefix.Contains(addr)
+		return tailscaleV4Prefix.Contains(addr) || tailscaleV6Prefix.Contains(addr)
 	}
 	low := strings.ToLower(host)
 	return strings.HasSuffix(low, ".ts.net") || strings.HasPrefix(low, "pasalo-")
+}
+
+func isPrivateLANIP(host string) bool {
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	for _, p := range lanPrefixes {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) enableRemote() error {
@@ -181,11 +212,22 @@ func (a *App) forgetRemoteDevices() {
 
 func (rm *remoteManager) setView(v RemoteView) {
 	rm.mu.Lock()
+	prevState := rm.view.State
 	changed := rm.view != v
 	rm.view = v
 	rm.mu.Unlock()
 	if changed {
 		rm.app.touch()
+	}
+	if prevState != "connected" && v.State == "connected" {
+		// Al terminar de conectar por Internet, buscar equipos de inmediato.
+		rm.app.broadcastNow()
+		rm.app.mu.Lock()
+		scanning := rm.app.scanning
+		rm.app.mu.Unlock()
+		if scanning {
+			rm.scanPeers(true)
+		}
 	}
 }
 
@@ -295,6 +337,21 @@ func (rm *remoteManager) watchBus(ctx context.Context, srv *tsnet.Server, lc *lo
 	}
 }
 
+func peerPreferredIP(p *ipnstate.PeerStatus) string {
+	if p == nil {
+		return ""
+	}
+	for _, a := range p.TailscaleIPs {
+		if a.Is4() {
+			return a.String()
+		}
+	}
+	if len(p.TailscaleIPs) > 0 {
+		return p.TailscaleIPs[0].String()
+	}
+	return ""
+}
+
 func (rm *remoteManager) applyStatus(ctx context.Context, srv *tsnet.Server, lc *local.Client, st *ipnstate.Status, loginRequested *bool) {
 	switch st.BackendState {
 	case "Running":
@@ -305,6 +362,9 @@ func (rm *remoteManager) applyStatus(ctx context.Context, srv *tsnet.Server, lc 
 				break
 			}
 		}
+		if ip4 == "" && len(st.TailscaleIPs) > 0 {
+			ip4 = st.TailscaleIPs[0].String()
+		}
 		var dns, acct string
 		if st.Self != nil {
 			dns = strings.TrimSuffix(st.Self.DNSName, ".")
@@ -312,12 +372,28 @@ func (rm *remoteManager) applyStatus(ctx context.Context, srv *tsnet.Server, lc 
 				acct = u.LoginName
 			}
 		}
-		rm.ensureListener(srv)
+		peersCount, onlinePeers := 0, 0
+		for _, p := range st.Peer {
+			if p == nil {
+				continue
+			}
+			peersCount++
+			if p.Online {
+				onlinePeers++
+			}
+		}
+		if err := rm.ensureListener(srv); err != nil {
+			// Si el listener aún no se pudo abrir, esperar al siguiente tick sin reportar falso conectado.
+			rm.setView(RemoteView{State: "starting"})
+			return
+		}
 		rm.setView(RemoteView{
-			State:   "connected",
-			IP:      ip4,
-			DNSName: dns,
-			Account: acct,
+			State:       "connected",
+			IP:          ip4,
+			DNSName:     dns,
+			Account:     acct,
+			PeersCount:  peersCount,
+			OnlinePeers: onlinePeers,
 		})
 	case "NeedsLogin", "Stopped":
 		authURL := st.AuthURL
@@ -347,11 +423,11 @@ func (rm *remoteManager) applyStatus(ctx context.Context, srv *tsnet.Server, lc 
 	}
 }
 
-func (rm *remoteManager) ensureListener(srv *tsnet.Server) {
+func (rm *remoteManager) ensureListener(srv *tsnet.Server) error {
 	rm.mu.Lock()
 	if rm.listening || rm.srv != srv {
 		rm.mu.Unlock()
-		return
+		return nil
 	}
 	rm.listening = true
 	rm.mu.Unlock()
@@ -362,7 +438,7 @@ func (rm *remoteManager) ensureListener(srv *tsnet.Server) {
 		rm.mu.Lock()
 		rm.listening = false
 		rm.mu.Unlock()
-		return
+		return err
 	}
 	httpSrv := &http.Server{
 		Handler:           rm.app.peerHandler(),
@@ -377,6 +453,7 @@ func (rm *remoteManager) ensureListener(srv *tsnet.Server) {
 		_ = httpSrv.Serve(tls.NewListener(ln, rm.app.peerTLSConfig()))
 	}()
 	log.Printf("[remoto] escuchando Pásalo por Internet en puerto %d", defaultPeerPort)
+	return nil
 }
 
 func (rm *remoteManager) stop() {
@@ -417,11 +494,102 @@ func (rm *remoteManager) logout() {
 	_ = os.RemoveAll(filepath.Join(rm.app.dataDir, "remote"))
 }
 
-// scanPeers consulta los equipos en línea de la red remota y descubre cuáles
-// tienen Pásalo abierto en modo Recibir (sin necesidad de escribir IP).
-func (rm *remoteManager) scanPeers() {
+type resolvedRemotePeer struct {
+	IP     string
+	Name   string
+	Online bool
+	Self   bool
+	Found  bool
+}
+
+// resolvePeer busca un equipo en la red remota por IP (100.x.y.z), nombre DNS o HostName.
+func (rm *remoteManager) resolvePeer(query string) resolvedRemotePeer {
 	rm.mu.Lock()
-	if rm.view.State != "connected" || rm.lc == nil || rm.srv == nil || rm.scanning || time.Since(rm.lastScan) < 3*time.Second {
+	lc := rm.lc
+	connected := rm.view.State == "connected" && rm.srv != nil
+	selfIP := rm.view.IP
+	selfDNS := strings.ToLower(strings.TrimSuffix(rm.view.DNSName, "."))
+	rm.mu.Unlock()
+	if !connected || lc == nil {
+		return resolvedRemotePeer{}
+	}
+	q := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(query), "."))
+	if q == "" {
+		return resolvedRemotePeer{}
+	}
+	if q == strings.ToLower(selfIP) || (selfDNS != "" && (q == selfDNS || q == strings.Split(selfDNS, ".")[0])) {
+		return resolvedRemotePeer{IP: selfIP, Self: true, Found: true}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	st, err := lc.Status(ctx)
+	if err != nil || st == nil {
+		return resolvedRemotePeer{}
+	}
+	if st.Self != nil {
+		for _, a := range st.Self.TailscaleIPs {
+			if strings.ToLower(a.String()) == q {
+				return resolvedRemotePeer{IP: a.String(), Self: true, Found: true}
+			}
+		}
+	}
+	for _, p := range st.Peer {
+		if p == nil {
+			continue
+		}
+		match := false
+		for _, a := range p.TailscaleIPs {
+			if strings.ToLower(a.String()) == q {
+				match = true
+				break
+			}
+		}
+		dns := strings.ToLower(strings.TrimSuffix(p.DNSName, "."))
+		host := strings.ToLower(strings.TrimSpace(p.HostName))
+		if !match && (q == dns || q == host || (dns != "" && q == strings.Split(dns, ".")[0])) {
+			match = true
+		}
+		if match {
+			ip := peerPreferredIP(p)
+			name := p.HostName
+			if name == "" {
+				name = ip
+			}
+			return resolvedRemotePeer{IP: ip, Name: name, Online: p.Online, Found: true}
+		}
+	}
+	return resolvedRemotePeer{}
+}
+
+// shouldProbeRemotePeer decide si vale la pena sondear un peer de la cuenta Tailscale.
+// Incluye todos los equipos en línea y también los nodos "pasalo-*" vistos recientemente
+// aunque el indicador Online tarde unos segundos en actualizarse tras iniciar sesión.
+func shouldProbeRemotePeer(p *ipnstate.PeerStatus, now time.Time) bool {
+	if p == nil || peerPreferredIP(p) == "" {
+		return false
+	}
+	if p.Online {
+		return true
+	}
+	host := strings.ToLower(p.HostName)
+	dns := strings.ToLower(p.DNSName)
+	isPasalo := strings.HasPrefix(host, "pasalo-") || strings.HasPrefix(dns, "pasalo-")
+	if !isPasalo {
+		return false
+	}
+	// Si nunca se registró LastSeen o fue visto en las últimas 24h, probarlo igual.
+	return p.LastSeen.IsZero() || now.Sub(p.LastSeen) < 24*time.Hour
+}
+
+// scanPeers consulta los equipos de la red remota y descubre cuáles tienen Pásalo
+// abierto en modo Recibir (sin necesidad de escribir IP).
+func (rm *remoteManager) scanPeers(force bool) {
+	rm.mu.Lock()
+	if rm.view.State != "connected" || rm.lc == nil || rm.srv == nil || rm.scanning {
+		rm.mu.Unlock()
+		return
+	}
+	if !force && time.Since(rm.lastScan) < remoteScanMinInterval {
 		rm.mu.Unlock()
 		return
 	}
@@ -436,7 +604,7 @@ func (rm *remoteManager) scanPeers() {
 			rm.scanning = false
 			rm.mu.Unlock()
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
 		st, err := lc.Status(ctx)
 		if err != nil || st == nil {
@@ -446,28 +614,20 @@ func (rm *remoteManager) scanPeers() {
 		selfID := rm.app.cfg.DeviceID
 		rm.app.mu.Unlock()
 
+		now := time.Now()
 		var wg sync.WaitGroup
 		sem := make(chan struct{}, 8)
 		for _, peer := range st.Peer {
-			if peer == nil || !peer.Online {
+			if !shouldProbeRemotePeer(peer, now) {
 				continue
 			}
-			var ip4 string
-			for _, a := range peer.TailscaleIPs {
-				if a.Is4() {
-					ip4 = a.String()
-					break
-				}
-			}
-			if ip4 == "" {
-				continue
-			}
+			ip := peerPreferredIP(peer)
 			wg.Add(1)
 			sem <- struct{}{}
 			go func(ip string) {
 				defer wg.Done()
 				defer func() { <-sem }()
-				pr, err := rm.probeRemotePeer(ip, defaultPeerPort)
+				pr, err := rm.probeRemotePeer(ip, defaultPeerPort, remoteProbeScanWait)
 				if err != nil || pr.info.ID == "" || pr.info.ID == selfID {
 					return
 				}
@@ -485,35 +645,58 @@ func (rm *remoteManager) scanPeers() {
 					// Si dejó de recibir en remoto (y no está en LAN), quitarlo
 					rm.app.forgetRemoteDevice(pr.info.ID)
 				}
-			}(ip4)
+			}(ip)
 		}
 		wg.Wait()
 	}()
 }
 
-func (rm *remoteManager) probeRemotePeer(host string, port int) (*probeResult, error) {
+func (rm *remoteManager) probeRemotePeer(host string, port int, timeout time.Duration) (*probeResult, error) {
 	if port == 0 {
 		port = defaultPeerPort
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3500*time.Millisecond)
-	defer cancel()
-	var fp string
-	cl := newPeerClientWithDialer(func(got string) error { fp = got; return nil }, rm.dialContext)
-	defer cl.CloseIdleConnections()
-	req, err := http.NewRequestWithContext(ctx, "GET", "https://"+net.JoinHostPort(host, strconv.Itoa(port))+"/v1/info", nil)
-	if err != nil {
+	if timeout <= 0 {
+		timeout = remoteProbeManualWait
+	}
+	tryOnce := func(wait time.Duration) (*probeResult, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
+		defer cancel()
+		var fp string
+		cl := newPeerClientWithDialer(func(got string) error { fp = got; return nil }, rm.dialContext)
+		defer cl.CloseIdleConnections()
+		req, err := http.NewRequestWithContext(ctx, "GET", "https://"+net.JoinHostPort(host, strconv.Itoa(port))+"/v1/info", nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := cl.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		var info peerInfo
+		if err := json.NewDecoder(http.MaxBytesReader(nil, resp.Body, 1<<16)).Decode(&info); err != nil || info.ID == "" {
+			return nil, fmt.Errorf("no es Pásalo")
+		}
+		return &probeResult{info: info, port: port, fp: fp, remote: true}, nil
+	}
+
+	// El primer handshake WireGuard/DERP entre distintos Wi-Fi puede tardar varios segundos:
+	// si falla el primer intento por timeout/corte transitorio, reintentar una vez con la ruta ya tibia.
+	firstWait := timeout
+	if timeout >= 10*time.Second {
+		firstWait = timeout / 2
+	}
+	pr, err := tryOnce(firstWait)
+	if err == nil {
+		return pr, nil
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "connection refused") {
 		return nil, err
 	}
-	resp, err := cl.Do(req)
-	if err != nil {
-		return nil, err
+	if timeout >= 10*time.Second {
+		return tryOnce(timeout - firstWait + 2*time.Second)
 	}
-	defer resp.Body.Close()
-	var info peerInfo
-	if err := json.NewDecoder(http.MaxBytesReader(nil, resp.Body, 1<<16)).Decode(&info); err != nil || info.ID == "" {
-		return nil, fmt.Errorf("no es Pásalo")
-	}
-	return &probeResult{info: info, port: port, fp: fp}, nil
+	return nil, err
 }
 
 func (a *App) forgetRemoteDevice(id string) {

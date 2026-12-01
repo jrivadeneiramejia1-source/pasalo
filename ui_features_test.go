@@ -255,3 +255,27 @@ func TestCancelPausedTransfer(t *testing.T) {
 		return transferStatus(tx, tr.ID) == "canceled"
 	})
 }
+
+func TestCrossNetworkDiscoveryLogic(t *testing.T) {
+	if h, p := parseHostPort("Por Internet: 100.88.1.2:47625"); h != "100.88.1.2" || p != 47625 {
+		t.Fatalf("parseHostPort remoto = (%q, %d)", h, p)
+	}
+	if h, p := parseHostPort("Solo mismo Wi-Fi: 192.168.1.50"); h != "192.168.1.50" || p != 0 {
+		t.Fatalf("parseHostPort lan = (%q, %d)", h, p)
+	}
+	if !isPrivateLANIP("192.168.1.25") || !isPrivateLANIP("10.0.0.5") || isPrivateLANIP("100.88.1.2") {
+		t.Fatalf("isPrivateLANIP dio resultado incorrecto")
+	}
+	if !isTailscaleHost("100.88.1.2") || !isTailscaleHost("fd7a:115c:a1e0::1") || !isTailscaleHost("pasalo-bogota") {
+		t.Fatalf("isTailscaleHost dio resultado incorrecto")
+	}
+
+	// Diagnóstico claro al escribir IP de otro Wi-Fi (192.168.x.x) o 100.x.y.z con Por Internet apagado
+	a := newTestApp(t, "DiagRed")
+	if err := a.addManual("100.64.254.254:47699"); err == nil || !strings.Contains(err.Error(), "Activar por Internet") {
+		t.Fatalf("esperaba guía de Activar por Internet para 100.x.y.z, obtuve: %v", err)
+	}
+	if err := a.addManual("192.168.254.254:47699"); err == nil || !strings.Contains(err.Error(), "Wi-Fi local") {
+		t.Fatalf("esperaba aviso de Wi-Fi local para 192.168.x.x, obtuve: %v", err)
+	}
+}

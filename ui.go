@@ -86,6 +86,7 @@ func (u *UIServer) serve(ln net.Listener) {
 	api("POST /api/dest", u.setDest)
 	api("POST /api/dest/pick", u.pickDest)
 	api("POST /api/scan", u.scan)
+	api("POST /api/scan/now", func(w http.ResponseWriter, r *http.Request) { u.app.scanNow(); ok(w) })
 	api("POST /api/manual", u.manual)
 	api("POST /api/send", u.send)
 	api("POST /api/incoming/respond", u.respond)
