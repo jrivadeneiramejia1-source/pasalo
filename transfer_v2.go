@@ -472,9 +472,14 @@ func (a *App) handleChunk(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
-	if s.finished || s.t.canceled.Load() {
+	if s.t.canceled.Load() {
 		s.mu.Unlock()
-		writeJSON(w, 410, errResp{"transferencia terminada"})
+		writeJSON(w, 410, errResp{"cancelado"})
+		return
+	}
+	if s.finished {
+		s.mu.Unlock()
+		writeJSON(w, 404, errResp{"sesión expirada"})
 		return
 	}
 	if _, done := s.saved[idx]; done {
@@ -517,8 +522,12 @@ func (a *App) handleChunk(w http.ResponseWriter, r *http.Request) {
 	h, err := s.getPartHandle(idx)
 	if err != nil {
 		s.t.done.Add(-ar.written)
-		if errors.Is(err, errCanceled) || s.t.canceled.Load() {
+		if s.t.canceled.Load() {
 			writeJSON(w, 410, errResp{"cancelado"})
+			return
+		}
+		if errors.Is(err, errCanceled) {
+			writeJSON(w, 404, errResp{"sesión expirada"})
 			return
 		}
 		writeJSON(w, 500, errResp{"No pude abrir el archivo temporal: " + err.Error()})
@@ -527,16 +536,22 @@ func (a *App) handleChunk(w http.ResponseWriter, r *http.Request) {
 	off := int64(cidx) * s.chunkSize
 	h.mu.RLock()
 	var werr error
-	if h.closed || s.t.canceled.Load() {
+	if s.t.canceled.Load() {
 		werr = errCanceled
+	} else if h.closed {
+		werr = os.ErrClosed
 	} else {
 		_, werr = h.f.WriteAt(buf, off)
 	}
 	h.mu.RUnlock()
 	if werr != nil {
 		s.t.done.Add(-ar.written)
-		if errors.Is(werr, errCanceled) || s.t.canceled.Load() {
+		if s.t.canceled.Load() || errors.Is(werr, errCanceled) {
 			writeJSON(w, 410, errResp{"cancelado"})
+			return
+		}
+		if errors.Is(werr, os.ErrClosed) {
+			writeJSON(w, 404, errResp{"sesión expirada"})
 			return
 		}
 		writeJSON(w, 507, errResp{"No pude escribir en el disco: " + werr.Error()})
@@ -583,9 +598,14 @@ func (a *App) handleFileDone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	if s.finished || s.t.canceled.Load() {
+	if s.t.canceled.Load() {
 		s.mu.Unlock()
-		writeJSON(w, 410, errResp{"transferencia terminada"})
+		writeJSON(w, 410, errResp{"cancelado"})
+		return
+	}
+	if s.finished {
+		s.mu.Unlock()
+		writeJSON(w, 404, errResp{"sesión expirada"})
 		return
 	}
 	if _, already := s.saved[idx]; already {
@@ -690,7 +710,7 @@ func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if finished {
-		writeJSON(w, 410, errResp{"transferencia terminada"})
+		writeJSON(w, 404, errResp{"sesión expirada"})
 		return
 	}
 	s.bump()
