@@ -64,8 +64,22 @@ func (a *App) startDiscovery(port int, extra string) {
 }
 
 func (d *Discovery) targets() []*net.UDPAddr {
-	out := append([]*net.UDPAddr(nil), d.extra...)
-	out = append(out, &net.UDPAddr{IP: net.IPv4bcast, Port: d.port})
+	var out []*net.UDPAddr
+	seen := map[string]bool{}
+	add := func(ua *net.UDPAddr) {
+		if ua == nil {
+			return
+		}
+		k := ua.String()
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, ua)
+		}
+	}
+	for _, ua := range d.extra {
+		add(ua)
+	}
+	add(&net.UDPAddr{IP: net.IPv4bcast, Port: d.port})
 	ifs, err := net.Interfaces()
 	if err != nil {
 		return out
@@ -88,7 +102,7 @@ func (d *Discovery) targets() []*net.UDPAddr {
 			for i := range ip {
 				bc[i] = ip[i] | ^ipn.Mask[i]
 			}
-			out = append(out, &net.UDPAddr{IP: bc, Port: d.port})
+			add(&net.UDPAddr{IP: bc, Port: d.port})
 		}
 	}
 	return out
@@ -129,7 +143,7 @@ func (d *Discovery) readLoop() {
 		a := d.app
 		a.mu.Lock()
 		self := a.cfg.DeviceID
-		receiving := a.receiving
+		receiving := a.receiving && a.peerPort > 0
 		a.mu.Unlock()
 		if b.ID == self {
 			continue
@@ -144,7 +158,7 @@ func (d *Discovery) readLoop() {
 				d.send(d.selfBeacon("ann"), []*net.UDPAddr{ua})
 			}
 		case "ann":
-			if b.Rx {
+			if b.Rx && b.Port > 0 {
 				a.seenDevice(&Device{ID: b.ID, Name: cleanName(b.Name), OS: b.OS, Addr: ua.IP.String(), Port: b.Port, FP: b.FP})
 			} else {
 				a.forgetDevice(b.ID)
@@ -188,11 +202,21 @@ func (a *App) forgetDevice(id string) {
 	}
 }
 
-// broadcastNow avisa de inmediato (al entrar o salir del modo Recibir).
+// broadcastNow avisa de inmediato (al entrar o cambiar de nombre).
 func (a *App) broadcastNow() {
 	select {
 	case a.nudge <- struct{}{}:
 	default:
+	}
+}
+
+// announceStop avisa de inmediato a la red que este equipo dejó de recibir.
+func (a *App) announceStop() {
+	a.mu.Lock()
+	d := a.disc
+	a.mu.Unlock()
+	if d != nil && d.ok {
+		d.send(d.selfBeacon("ann"), d.targets())
 	}
 }
 
@@ -205,14 +229,14 @@ func (a *App) discoveryLoop(d *Discovery) {
 		case <-a.nudge:
 		}
 		a.mu.Lock()
-		receiving, scanning := a.receiving, a.scanning
+		receiving, scanning, peerPort := a.receiving, a.scanning, a.peerPort
 		manual := make([]string, 0, len(a.manual))
 		for m := range a.manual {
 			manual = append(manual, m)
 		}
 		a.mu.Unlock()
 		if d != nil && d.ok {
-			if receiving {
+			if receiving && peerPort > 0 {
 				d.send(d.selfBeacon("ann"), d.targets())
 			}
 			if scanning {
@@ -283,6 +307,7 @@ func (a *App) probe(host string, port int) (*probeResult, error) {
 		go func(p int) {
 			var fp string
 			tr := newPeerClient(func(got string) error { fp = got; return nil })
+			defer tr.CloseIdleConnections()
 			req, _ := http.NewRequestWithContext(ctx, "GET", "https://"+net.JoinHostPort(host, strconv.Itoa(p))+"/v1/info", nil)
 			resp, err := tr.Do(req)
 			if err != nil {

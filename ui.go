@@ -236,7 +236,7 @@ func (u *UIServer) pickFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if errors.Is(err, errDialogCanceled) {
-			writeJSON(w, 200, map[string]any{"ok": true, "added": 0})
+			writeJSON(w, 200, map[string]any{"ok": true, "added": 0, "canceled": true})
 			return
 		}
 		fail(w, 500, "No pude abrir el selector de archivos: "+err.Error())

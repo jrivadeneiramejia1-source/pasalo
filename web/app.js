@@ -26,7 +26,10 @@ function fmtBytes(n) {
 function fmtEta(s) {
   if (s < 60) return s + " s";
   if (s < 3600) return Math.ceil(s / 60) + " min";
-  return Math.floor(s / 3600) + " h " + Math.round((s % 3600) / 60) + " min";
+  if (s < 86400) return Math.floor(s / 3600) + " h " + Math.round((s % 3600) / 60) + " min";
+  const d = Math.floor(s / 86400);
+  const h = Math.round((s % 86400) / 3600);
+  return h > 0 ? `${d} d ${h} h` : `${d} d`;
 }
 function ago(ms) {
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
@@ -157,7 +160,12 @@ function render() {
     else showView();
   } else if (st.openSeq > lastOpenSeq) {
     lastOpenSeq = st.openSeq;
-    if (st.openMode === "send") go("send");
+    if (st.openMode === "send") {
+      for (const t of st.transfers) {
+        if (t.dir === "send" && !["preparing", "waiting", "active"].includes(t.status)) dismissed.add(t.id);
+      }
+      go("send");
+    }
   }
   renderTop();
   if (view === "home") renderHome();
@@ -468,7 +476,7 @@ function closeSettings() { setHidden($("#ovSettings"), true); }
 /* ------------------------------------------------------------ eventos */
 async function pick(kind) {
   const r = await act("files/pick", { kind });
-  if (r && r.added === 0 && kind === "folder") toast("Esa carpeta ya estaba en la lista.", "info");
+  if (r && !r.canceled && r.added === 0 && kind === "folder") toast("Esa carpeta ya estaba en la lista.", "info");
 }
 function bind() {
   $("#brand").onclick = () => go("home");

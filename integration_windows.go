@@ -37,12 +37,22 @@ func installDir() string {
 
 func installedExe() string { return filepath.Join(installDir(), "Pasalo.exe") }
 
+func roamingAppData() string {
+	if base := os.Getenv("APPDATA"); base != "" {
+		return base
+	}
+	if base, err := os.UserConfigDir(); err == nil && base != "" {
+		return base
+	}
+	return filepath.Join(homeDir(), "AppData", "Roaming")
+}
+
 func sendToLink() string {
-	return filepath.Join(os.Getenv("APPDATA"), `Microsoft\Windows\SendTo`, appTitle+".lnk")
+	return filepath.Join(roamingAppData(), `Microsoft\Windows\SendTo`, appTitle+".lnk")
 }
 
 func startMenuLink() string {
-	return filepath.Join(os.Getenv("APPDATA"), `Microsoft\Windows\Start Menu\Programs`, appTitle+".lnk")
+	return filepath.Join(roamingAppData(), `Microsoft\Windows\Start Menu\Programs`, appTitle+".lnk")
 }
 
 func registeredExe() string {

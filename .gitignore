@@ -2,6 +2,7 @@ dist/
 *.part
 *.log
 *.exe
+!sharepkg/PasaloShare.exe
 /pasalo
 share/bin/
 share/obj/

@@ -41,9 +41,10 @@ type App struct {
 	scanning  bool
 	devices   map[string]*Device
 	manual    map[string]bool // direcciones escritas a mano (se siguen consultando)
-	incoming  []*Incoming
-	transfers []*Transfer
-	sessions  map[string]*recvSession
+	incoming     []*Incoming
+	transfers    []*Transfer
+	sessions     map[string]*recvSession
+	reservedDirs map[string]bool
 
 	openSeq  int
 	openMode string
@@ -83,13 +84,14 @@ func (noWindow) Attention()      {}
 func (noWindow) Handle() uintptr { return 0 }
 
 type FileItem struct {
-	ID    string `json:"id"`
-	Path  string `json:"path"`
-	Name  string `json:"name"`
-	IsDir bool   `json:"isDir"`
-	Size  int64  `json:"size"`
-	Count int    `json:"count"`
-	Ready bool   `json:"ready"`
+	ID      string      `json:"id"`
+	Path    string      `json:"path"`
+	Name    string      `json:"name"`
+	IsDir   bool        `json:"isDir"`
+	Size    int64       `json:"size"`
+	Count   int         `json:"count"`
+	Ready   bool        `json:"ready"`
+	removed atomic.Bool
 }
 
 type Device struct {
@@ -183,16 +185,24 @@ type DeviceView struct {
 	Port int      `json:"port"`
 }
 
+func (f *FileItem) clone() *FileItem {
+	return &FileItem{
+		ID: f.ID, Path: f.Path, Name: f.Name, IsDir: f.IsDir,
+		Size: f.Size, Count: f.Count, Ready: f.Ready,
+	}
+}
+
 func newApp(dataDir string) *App {
 	a := &App{
-		dataDir:  dataDir,
-		cfg:      loadConfig(dataDir),
-		devices:  map[string]*Device{},
-		manual:   map[string]bool{},
-		sessions: map[string]*recvSession{},
-		subs:     map[chan struct{}]struct{}{},
-		nudge:    make(chan struct{}, 1),
-		win:      noWindow{},
+		dataDir:      dataDir,
+		cfg:          loadConfig(dataDir),
+		devices:      map[string]*Device{},
+		manual:       map[string]bool{},
+		sessions:     map[string]*recvSession{},
+		reservedDirs: map[string]bool{},
+		subs:         map[chan struct{}]struct{}{},
+		nudge:        make(chan struct{}, 1),
+		win:          noWindow{},
 	}
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		log.Printf("no pude crear %s: %v", dataDir, err)
@@ -330,8 +340,7 @@ func (a *App) snapshot() State {
 	}
 	st.DestOptions = opts
 	for _, it := range a.selection {
-		cp := *it
-		st.Selection = append(st.Selection, &cp)
+		st.Selection = append(st.Selection, it.clone())
 	}
 	for id, d := range a.devices {
 		if now.Sub(d.LastSeen) > deviceTTL {
@@ -442,6 +451,9 @@ func (a *App) scanDir(it *FileItem) {
 	var size int64
 	var count int
 	_ = filepath.WalkDir(it.Path, func(_ string, d fs.DirEntry, err error) error {
+		if it.removed.Load() {
+			return filepath.SkipAll
+		}
 		if err != nil || d.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
@@ -453,6 +465,9 @@ func (a *App) scanDir(it *FileItem) {
 		}
 		return nil
 	})
+	if it.removed.Load() {
+		return
+	}
 	a.mu.Lock()
 	it.Size, it.Count, it.Ready = size, count, true
 	a.mu.Unlock()
@@ -465,6 +480,8 @@ func (a *App) removeItem(id string) {
 	for _, it := range a.selection {
 		if it.ID != id {
 			out = append(out, it)
+		} else {
+			it.removed.Store(true)
 		}
 	}
 	a.selection = out
@@ -474,6 +491,9 @@ func (a *App) removeItem(id string) {
 
 func (a *App) clearSelection() {
 	a.mu.Lock()
+	for _, it := range a.selection {
+		it.removed.Store(true)
+	}
 	a.selection = nil
 	a.mu.Unlock()
 	a.touch()
@@ -548,7 +568,11 @@ func (a *App) setReceiving(v bool) {
 	a.receiving = v
 	a.mu.Unlock()
 	if changed {
-		a.broadcastNow()
+		if v {
+			a.broadcastNow()
+		} else {
+			a.announceStop()
+		}
 		a.touch()
 	}
 }
@@ -567,12 +591,16 @@ func (a *App) setScanning(v bool) {
 
 // ---------------------------------------------------------------- historial en memoria
 
-func (a *App) addTransfer(t *Transfer) {
-	a.mu.Lock()
+func (a *App) addTransferLocked(t *Transfer) {
 	a.transfers = append([]*Transfer{t}, a.transfers...)
 	if len(a.transfers) > maxHistory {
 		a.transfers = a.transfers[:maxHistory]
 	}
+}
+
+func (a *App) addTransfer(t *Transfer) {
+	a.mu.Lock()
+	a.addTransferLocked(t)
 	a.mu.Unlock()
 	a.touch()
 }
@@ -614,13 +642,17 @@ func (a *App) removeTransfer(id string) {
 	a.touch()
 }
 
-func (a *App) hasActiveSend() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+func (a *App) hasActiveSendLocked() bool {
 	for _, t := range a.transfers {
 		if t.Dir == "send" && (t.Status == "preparing" || t.Status == "waiting" || t.Status == "active") {
 			return true
 		}
 	}
 	return false
+}
+
+func (a *App) hasActiveSend() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.hasActiveSendLocked()
 }

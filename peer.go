@@ -128,7 +128,9 @@ type recvSession struct {
 	files    []offerFile
 	rels     [][]string // segmentos ya saneados
 	top      map[string]string
+	reserved []string
 	saved    map[int]string
+	inFlight map[int]bool
 	mu       sync.Mutex
 	last     atomic.Int64 // unix nano de la última actividad
 	finished bool
@@ -268,13 +270,12 @@ func (a *App) handleOffer(w http.ResponseWriter, r *http.Request) {
 
 	s := &recvSession{
 		id: randomID(16), dest: dest, files: req.Files,
-		top: map[string]string{}, saved: map[int]string{},
+		top: map[string]string{}, saved: map[int]string{}, inFlight: map[int]bool{},
 	}
 	s.bump()
 	for _, f := range req.Files {
 		s.rels = append(s.rels, sanitizeRel(f.Name))
 	}
-	s.assignTopFolders()
 
 	t := &Transfer{
 		ID: randomID(6), Dir: "recv", Peer: peerName, Status: "active",
@@ -282,6 +283,7 @@ func (a *App) handleOffer(w http.ResponseWriter, r *http.Request) {
 	}
 	s.t = t
 	a.mu.Lock()
+	a.reserveTopFoldersLocked(s)
 	a.sessions[s.id] = s
 	a.mu.Unlock()
 	a.addTransfer(t)
@@ -295,11 +297,12 @@ func (a *App) session(id string) *recvSession {
 }
 
 type activityReader struct {
-	r  io.Reader
-	s  *recvSession
-	rc *http.ResponseController
-	t  *Transfer
-	a  *App
+	r       io.Reader
+	s       *recvSession
+	rc      *http.ResponseController
+	t       *Transfer
+	a       *App
+	written int64
 }
 
 func (ar *activityReader) Read(p []byte) (int, error) {
@@ -309,6 +312,7 @@ func (ar *activityReader) Read(p []byte) (int, error) {
 	_ = ar.rc.SetReadDeadline(time.Now().Add(idleReadLimit))
 	n, err := ar.r.Read(p)
 	if n > 0 {
+		ar.written += int64(n)
 		ar.t.done.Add(int64(n))
 		ar.s.bump()
 		ar.a.touch()
@@ -339,7 +343,18 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 410, errResp{"transferencia terminada"})
 		return
 	}
+	if _, already := s.saved[idx]; already || s.inFlight[idx] {
+		s.mu.Unlock()
+		writeJSON(w, 409, errResp{"archivo duplicado"})
+		return
+	}
+	s.inFlight[idx] = true
 	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.inFlight, idx)
+		s.mu.Unlock()
+	}()
 	s.bump()
 
 	final, err := s.targetPath(idx)
@@ -366,7 +381,6 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	rc := http.NewResponseController(w)
 	ar := &activityReader{r: r.Body, s: s, rc: rc, t: s.t, a: a}
-	before := s.t.done.Load()
 	n, cerr := io.CopyBuffer(struct{ io.Writer }{f}, ar, make([]byte, copyBufSize)) // el envoltorio fuerza el búfer de 1 MB
 	if cerr == nil && n != s.files[idx].Size {
 		cerr = io.ErrUnexpectedEOF
@@ -374,9 +388,12 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 	if e := f.Close(); cerr == nil {
 		cerr = e
 	}
+	if cerr == nil && s.t.canceled.Load() {
+		cerr = errCanceled
+	}
 	if cerr != nil {
 		_ = os.Remove(part)
-		s.t.done.Store(before)
+		s.t.done.Add(-ar.written)
 		if s.t.canceled.Load() {
 			writeJSON(w, 410, errResp{"cancelado"})
 			return
@@ -387,6 +404,7 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	final, err = moveUnique(part, final)
 	if err != nil {
+		_ = os.Remove(part)
 		a.failRecv(s, "No pude terminar de guardar el archivo: "+err.Error())
 		writeJSON(w, 500, errResp{err.Error()})
 		return
@@ -430,6 +448,10 @@ func (a *App) failRecv(s *recvSession, msg string) {
 func (a *App) dropSession(s *recvSession) {
 	a.mu.Lock()
 	delete(a.sessions, s.id)
+	for _, k := range s.reserved {
+		delete(a.reservedDirs, k)
+	}
+	s.reserved = nil
 	a.mu.Unlock()
 }
 
@@ -593,9 +615,9 @@ func sanitizeRel(name string) []string {
 	return segs
 }
 
-// assignTopFolders decide un nombre libre para cada carpeta de primer nivel
-// (así "Fotos" no se mezcla con una carpeta "Fotos" que ya existía).
-func (s *recvSession) assignTopFolders() {
+// reserveTopFoldersLocked decide y reserva un nombre libre para cada carpeta
+// de primer nivel (así dos envíos simultáneos con "Fotos" tampoco se mezclan).
+func (a *App) reserveTopFoldersLocked(s *recvSession) {
 	for _, segs := range s.rels {
 		if len(segs) < 2 {
 			continue
@@ -605,12 +627,19 @@ func (s *recvSession) assignTopFolders() {
 			continue
 		}
 		name := top
+		var key string
 		for i := 1; ; i++ {
-			if _, err := os.Lstat(filepath.Join(s.dest, name)); os.IsNotExist(err) {
-				break
+			full := filepath.Join(s.dest, name)
+			key = strings.ToLower(filepath.Clean(full))
+			if !a.reservedDirs[key] {
+				if _, err := os.Lstat(full); os.IsNotExist(err) {
+					break
+				}
 			}
 			name = fmt.Sprintf("%s (%d)", top, i)
 		}
+		a.reservedDirs[key] = true
+		s.reserved = append(s.reserved, key)
 		s.top[top] = name
 	}
 }
@@ -776,33 +805,36 @@ func (p *progressReader) Read(b []byte) (int, error) {
 }
 
 func (a *App) startSend(deviceID string) (*Transfer, error) {
+	ctx, cancel := context.WithCancel(context.Background())
 	a.mu.Lock()
 	dev := a.devices[deviceID]
-	var devCopy Device
-	if dev != nil {
-		devCopy = *dev
-	}
-	items := make([]*FileItem, len(a.selection))
-	for i, it := range a.selection {
-		cp := *it
-		items[i] = &cp
-	}
-	a.mu.Unlock()
 	if dev == nil {
+		a.mu.Unlock()
+		cancel()
 		return nil, errors.New("ese equipo ya no aparece; pulsa Recibir en él y vuelve a intentar")
 	}
-	if len(items) == 0 {
+	if len(a.selection) == 0 {
+		a.mu.Unlock()
+		cancel()
 		return nil, errEmptySelection
 	}
-	if a.hasActiveSend() {
+	if a.hasActiveSendLocked() {
+		a.mu.Unlock()
+		cancel()
 		return nil, errors.New("ya hay un envío en curso")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	devCopy := *dev
+	items := make([]*FileItem, len(a.selection))
+	for i, it := range a.selection {
+		items[i] = it.clone()
+	}
 	t := &Transfer{
 		ID: randomID(6), Dir: "send", Peer: devCopy.Name, Status: "preparing",
 		Started: time.Now(), cancel: cancel,
 	}
-	a.addTransfer(t)
+	a.addTransferLocked(t)
+	a.mu.Unlock()
+	a.touch()
 	go func() {
 		defer cancel()
 		a.runSend(ctx, t, devCopy, items)
@@ -831,6 +863,7 @@ func (a *App) runSend(ctx context.Context, t *Transfer, dev Device, items []*Fil
 	a.touch()
 
 	client := a.peerClient(dev.FP)
+	defer client.CloseIdleConnections()
 	base := "https://" + net.JoinHostPort(dev.Addr, strconv.Itoa(dev.Port))
 	session := ""
 	fail := func(err error) {
