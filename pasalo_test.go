@@ -490,10 +490,13 @@ func TestConcurrentStartSendAllowsOnlyOne(t *testing.T) {
 	if okCount != 1 {
 		t.Fatalf("esperaba exactamente 1 envío aceptado en concurrencia, hubo %d", okCount)
 	}
-	// cancelar el envío que quedó esperando confirmación
+	// cancelar el envío que quedó esperando confirmación y esperar a que termine limpiamente
 	for _, tr := range tx.snapshot().Transfers {
 		tx.cancelTransfer(tr.ID)
 	}
+	waitFor(t, "envío cancelado terminado", func() bool {
+		return !tx.hasActiveSend()
+	})
 }
 
 func netListenLoopback() (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") }

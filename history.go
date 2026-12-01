@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
+
+var historyMu sync.Mutex
 
 type historyEntry struct {
 	ID        string `json:"id"`
@@ -112,7 +115,9 @@ func saveHistory(dir string, transfers []*Transfer) {
 	if err != nil {
 		return
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	historyMu.Lock()
+	defer historyMu.Unlock()
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 		return
 	}
 	p := historyPath(dir)
