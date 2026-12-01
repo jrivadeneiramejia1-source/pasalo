@@ -2,8 +2,13 @@ name: Compilar Pásalo
 
 on:
   push:
+    branches: ["**"]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   windows-exe:
@@ -18,9 +23,35 @@ jobs:
       - name: Compilar para Windows
         run: |
           mkdir -p dist
+          VER="2.0.0"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          fi
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
-            go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=2.0.0" -o dist/Pasalo.exe .
+            go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=${VER}" -o dist/Pasalo.exe .
       - uses: actions/upload-artifact@v4
         with:
           name: Pasalo-windows-x64
           path: dist/Pasalo.exe
+      - name: Publicar Release con Pasalo.exe
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/Pasalo.exe --clobber
+          else
+            gh release create "${TAG}" dist/Pasalo.exe \
+              --title "Pásalo ${TAG} — >2 TB reanudable y envío por Internet" \
+              --notes-file - <<'NOTES'
+          ## Pásalo (Windows 64 bits)
+
+          Descarga **`Pasalo.exe`** abajo y ábrelo directamente en Windows (un solo archivo, sin instalador y sin permisos de administrador).
+
+          ### Novedades principales
+          - **Envío por Internet integrado (otra ciudad / otro Wi-Fi):** incluye **Tailscale (`tsnet`)** embebido dentro del mismo `Pasalo.exe`. Pulsa **Activar por Internet** en ambos equipos, inicia sesión una sola vez con la misma cuenta gratuita y se encuentran solos (si están en el mismo Wi-Fi, Pásalo prioriza la red local).
+          - **Motor para archivos de más de 2 TB:** bloques de 8 MiB en 4 hilos paralelos, verificación SHA-256 por bloque, reanudación persistente y reconexión automática ante cortes, verificación de espacio libre en disco y prevención de suspensión de Windows.
+          - **Botón «Compartir» de Windows corregido:** ahora incluye `PasaloShare.exe` embebido correctamente.
+          NOTES
+          fi
