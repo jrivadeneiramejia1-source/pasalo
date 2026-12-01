@@ -17,6 +17,11 @@ let shownIncoming = "";
 let fileQuery = "";
 let dragDepth = 0;
 let sendMode = "code";
+let quitRequested = false;
+let platformSynced = false;
+
+const isMac = () => st?.os === "darwin";
+const osLabel = (os) => os === "darwin" ? "Mac" : os === "windows" ? "Windows" : os === "linux" ? "Linux" : "";
 
 /* ------------------------------------------------------------ utilidades */
 const nf = new Intl.NumberFormat("es-CO", { maximumFractionDigits: 1 });
@@ -160,6 +165,11 @@ function connect() {
     render();
   };
   es.onerror = () => {
+    if (quitRequested) {
+      setText($("#offline"), "Pásalo se cerró correctamente. Ya puedes cerrar esta ventana.");
+      setHidden($("#offline"), false);
+      return;
+    }
     if (!offlineTimer) offlineTimer = setTimeout(() => setHidden($("#offline"), false), 4000);
   };
 }
@@ -274,9 +284,26 @@ function showView(moveFocus = false) {
   }
 }
 
+function syncPlatformCopy() {
+  if (platformSynced || !st?.os) return;
+  platformSynced = true;
+  if (!isMac()) return;
+  setText($("#homeKbdPill"), "⌘O · ⌘V");
+  setText($("#sendSubKbd"), "⌘V");
+  const sdh = $("#sendDropHint");
+  if (sdh) sdh.innerHTML = "Puedes soltar archivos aquí, pegarlos con <b>⌘V</b> desde Finder o elegir una carpeta de varios TB.";
+  const doh = $("#dropOverlayHint");
+  if (doh) doh.innerHTML = "Se agregarán automáticamente a la lista de envío.<br>Para carpetas o archivos de más de 100 MB usa <b>⌘C</b> y <b>⌘V</b>.";
+  const pf = $("#pasteFiles");
+  if (pf) pf.title = "Pegar archivos copiados en Finder (⌘V)";
+  const ap = $("#addPaste");
+  if (ap) ap.title = "Pegar desde el portapapeles (⌘V)";
+}
+
 /* ------------------------------------------------------------ pintar */
 function render() {
   if (!st) return;
+  syncPlatformCopy();
   if (firstState) {
     firstState = false;
     lastOpenSeq = st.openSeq;
@@ -578,7 +605,9 @@ function updateDevice(b, d) {
       nameEl.append(t);
     }
   }
-  setText($(".meta", b), wantCode ? "Código: " + d.p2pCode : d.addr);
+  const baseMeta = wantCode ? "Código: " + d.p2pCode : d.addr;
+  const peerOS = osLabel(d.os);
+  setText($(".meta", b), peerOS ? `${baseMeta} · ${peerOS}` : baseMeta);
 }
 async function sendTo(deviceId) {
   if (!st.selection.length) {
@@ -863,12 +892,14 @@ function renderSettings() {
     if (sh.registered) setHidden($("#shareDev"), true);
 
     const dev = st.device;
+    const myOS = osLabel(st.os);
     $("#setAbout").innerHTML =
-      `Pásalo ${esc(st.version)}<br>` +
+      `Pásalo ${esc(st.version)}${myOS ? " · " + esc(myOS) : ""}<br>` +
       `Dirección local: <span class="mono">${esc(dev.ips.join(", ") || "sin red")}</span> · puerto <span class="mono">${dev.port}</span><br>` +
       (r.state === "connected" && r.ip ? `Dirección por Internet: <span class="mono">${esc(r.ip)}</span><br>` : "") +
       `Búsqueda automática: ${st.discoveryOk ? "activa" : "no disponible"}<br>` +
       `Datos: <span class="mono">${esc(st.dataDir)}</span>`;
+    setHidden($("#btnQuitApp"), st.os === "windows");
   }
 }
 function openSettings(scrollToId = "") {
@@ -907,14 +938,17 @@ async function uploadDroppedFiles(dt) {
   } else if (dt?.files) {
     files.push(...dt.files);
   }
+  const fm = isMac() ? "Finder" : "el Explorador";
+  const ck = isMac() ? "⌘C" : "Ctrl+C";
+  const pk = isMac() ? "⌘V" : "Ctrl+V";
   if (!files.length) {
-    if (hadDir) toast("Para enviar carpetas usa Ctrl+C y Ctrl+V desde el Explorador o el botón Carpeta.", "info", 5500);
+    if (hadDir) toast(`Para enviar carpetas usa ${ck} y ${pk} desde ${fm} o el botón Carpeta.`, "info", 5500);
     return;
   }
   const maxOne = 100 * 1024 * 1024;
   const big = files.find((f) => f.size > maxOne);
   if (big) {
-    toast(`«${big.name}» pesa más de 100 MB: cópialo con Ctrl+C y pégalo aquí con Ctrl+V (funciona hasta +2 TB sin copiar nada).`, "info", 6500);
+    toast(`«${big.name}» pesa más de 100 MB: cópialo con ${ck} y pégalo aquí con ${pk} (funciona hasta +2 TB sin copiar nada).`, "info", 6500);
     return;
   }
   const fd = new FormData();
@@ -928,7 +962,7 @@ async function uploadDroppedFiles(dt) {
     let j = {};
     try { j = await r.json(); } catch { /* sin cuerpo */ }
     if (!r.ok) throw new Error(j.error || "No pude agregar los archivos arrastrados.");
-    const extra = hadDir ? " (las carpetas se agregan con Ctrl+V o el botón Carpeta)" : "";
+    const extra = hadDir ? ` (las carpetas se agregan con ${pk} o el botón Carpeta)` : "";
     toast(`Se ${j.added === 1 ? "agregó 1 archivo" : "agregaron " + j.added + " archivos"}${extra}.`, "ok");
     if (view !== "send") go("send");
   } catch (e) {
@@ -1140,6 +1174,14 @@ function bind() {
   $("#remDisableErr").onclick = () => act("remote", { action: "disable" });
   $("#remLogout").onclick = async () => { if (await act("remote", { action: "logout" })) toast("Sesión remota cerrada.", "ok"); };
   $("#openDataDir").onclick = () => act("open-data");
+  $("#btnQuitApp").onclick = async () => {
+    quitRequested = true;
+    closeSettings();
+    await act("quit");
+    setText($("#offline"), "Pásalo se cerró correctamente. Ya puedes cerrar esta ventana.");
+    setHidden($("#offline"), false);
+    window.close();
+  };
 
   // ajustes generales y Windows
   const saveName = async () => { const r = await act("settings", { name: $("#setName").value }); if (r) toast("Nombre guardado.", "ok"); };

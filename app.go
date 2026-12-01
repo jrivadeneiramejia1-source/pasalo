@@ -737,6 +737,17 @@ func (a *App) updateSleepLocked() {
 	setKeepAwake(false)
 }
 
+func (a *App) hasActiveTransfer() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, t := range a.transfers {
+		if isRunningStatus(t.Status) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) addTransferLocked(t *Transfer) {
 	a.transfers = append([]*Transfer{t}, a.transfers...)
 	if len(a.transfers) > maxHistory {

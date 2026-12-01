@@ -28,10 +28,10 @@ func randomID(n int) string {
 
 func defaultDeviceName() string {
 	h, err := os.Hostname()
-	if err != nil || strings.TrimSpace(h) == "" {
+	if err != nil {
 		return "Mi equipo"
 	}
-	return h
+	return cleanDeviceHostname(h)
 }
 
 func loadConfig(dir string) Config {

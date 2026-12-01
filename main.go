@@ -18,15 +18,16 @@ import (
 )
 
 // version se reemplaza al compilar (-ldflags "-X main.version=...").
-var version = "2.3.0"
+var version = "2.4.0"
 
 const defaultUIPort = 47611
 
 var errReplacedPrimary = errors.New("se cerró una versión anterior para actualizar")
 
-func init() { runtime.LockOSThread() } // la ventana de Windows debe vivir en el hilo principal
+func init() { runtime.LockOSThread() } // la ventana nativa debe vivir en el hilo principal
 
 func main() {
+	os.Args = filterLaunchArgs(os.Args)
 	var (
 		dataFlag  = flag.String("data", "", "carpeta donde se guardan los ajustes")
 		uiPort    = flag.Int("ui-port", defaultUIPort, "puerto local de la interfaz (0 = cualquiera)")

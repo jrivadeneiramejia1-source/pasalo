@@ -11,50 +11,90 @@ permissions:
   contents: write
 
 jobs:
-  windows-exe:
+  build-release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - run: go vet ./...
-      - run: go test -count=1 ./...
-      - name: Compilar para Windows
+      - name: Verificar y probar (Linux, Windows y macOS)
+        run: |
+          go vet ./...
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./...
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet ./...
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go vet ./...
+          go test -race -count=1 ./...
+      - name: Compilar para Windows y macOS
         run: |
           mkdir -p dist
-          VER="2.3.0"
+          VER="2.4.0"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
           fi
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
             go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=${VER}" -o dist/Pasalo.exe .
+
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 \
+            go build -trimpath -ldflags "-s -w -X main.version=${VER}" -o dist/pasalo-darwin-arm64 .
+          python3 tools/pack-macos-app.py \
+            --binary dist/pasalo-darwin-arm64 \
+            --version "${VER}" \
+            --out dist/Pasalo-macos-apple-silicon.zip
+
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 \
+            go build -trimpath -ldflags "-s -w -X main.version=${VER}" -o dist/pasalo-darwin-amd64 .
+          python3 tools/pack-macos-app.py \
+            --binary dist/pasalo-darwin-amd64 \
+            --version "${VER}" \
+            --out dist/Pasalo-macos-intel.zip
       - uses: actions/upload-artifact@v4
         with:
           name: Pasalo-windows-x64
           path: dist/Pasalo.exe
-      - name: Publicar Release con Pasalo.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pasalo-macos-apple-silicon
+          path: dist/Pasalo-macos-apple-silicon.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pasalo-macos-intel
+          path: dist/Pasalo-macos-intel.zip
+      - name: Publicar Release (Windows + macOS)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
+          ASSETS=(
+            dist/Pasalo.exe
+            dist/Pasalo-macos-apple-silicon.zip
+            dist/Pasalo-macos-intel.zip
+          )
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" dist/Pasalo.exe --clobber
+            gh release upload "${TAG}" "${ASSETS[@]}" --clobber
           else
-            gh release create "${TAG}" dist/Pasalo.exe \
-              --title "Pásalo ${TAG} — Modo dual (Sin cuenta + Misma cuenta), actualización automática y desinstalación en Windows" \
+            gh release create "${TAG}" "${ASSETS[@]}" \
+              --title "Pásalo ${TAG} — Soporte para Mac (Apple Silicon e Intel) + Windows" \
               --notes-file - <<'NOTES'
-          ## Pásalo (Windows 64 bits)
+          ## Descargar Pásalo
 
-          Descarga **`Pasalo.exe`** abajo y ábrelo directamente en Windows (un solo archivo, sin permisos de administrador). Si ya tenías una versión anterior instalada, **se actualiza sola al abrir el nuevo `Pasalo.exe`** sin necesidad de desinstalar antes.
+          - **Windows (64 bits):** descarga **`Pasalo.exe`** y ábrelo directamente (si ya tenías una versión anterior instalada, se actualiza sola al abrir el nuevo `.exe`).
+          - **Mac Apple Silicon (M1 / M2 / M3 / M4):** descarga **`Pasalo-macos-apple-silicon.zip`**, descomprime y arrastra **`Pasalo.app`** a *Aplicaciones* (o ábrelo directo).
+          - **Mac Intel:** descarga **`Pasalo-macos-intel.zip`**, descomprime y arrastra **`Pasalo.app`** a *Aplicaciones*.
 
-          ### Novedades principales en v2.3.0
-          - **Los dos modos juntos y a un clic en Enviar y Recibir:**
-            - **Sin cuenta (Código P2P):** ideal para enviar a otras personas en cualquier Wi-Fi sin compartir cuentas (ej. `482-sol-mar`).
-            - **Misma cuenta (Mis equipos / Tailscale):** visible directamente en *Enviar*, *Recibir* e *Inicio* para tus propios computadores (sin pedir código y a máxima velocidad directa).
-          - **Actualización automática sin desinstalar:** al abrir un `Pasalo.exe` más nuevo, cierra limpiamente la versión anterior que estuviera abierta, actualiza automáticamente la copia instalada en el Menú Inicio / Barra de tareas / clic derecho y arranca directamente en la versión nueva.
-          - **Desinstalación limpia desde Windows:** Pásalo ahora se registra en **Configuración → Aplicaciones instaladas** de Windows (sin pedir administrador) y elimina por completo los accesos directos, el clic derecho, el botón *Compartir* y la carpeta instalada (`%LocalAppData%\Programs\Pasalo`).
-          - **Corrección de concurrencia:** solucionada una condición de carrera en el contador de progreso durante cancelaciones de envíos por bloques.
+          ### Primera apertura en Mac
+          Como la app aún no tiene firma de pago de Apple Developer, la primera vez macOS mostrará un aviso de seguridad:
+          - **macOS Sequoia (15+):** abre `Pasalo.app`, pulsa *Aceptar* en el aviso y luego ve a **Ajustes del Sistema → Privacidad y seguridad** → baja y pulsa **Abrir igualmente**.
+          - **macOS Sonoma / Ventura:** haz **clic derecho en `Pasalo.app` → Abrir → Abrir**.
+          - *(Solo se hace una vez; después abre normalmente con doble clic).*
+
+          ### Novedades en v2.4.0
+          - **Compatibilidad total Windows ↔ Mac y Mac ↔ Mac:** red local automática, **Código P2P sin cuentas (`482-sol-mar`)** entre distintos Wi-Fi/ciudades, **Mis equipos (Tailscale embebido)** y transferencias **>2 TB** con pausa/reanudación y verificación SHA-256.
+          - **Experiencia adaptada a macOS:**
+            - Abre automáticamente la interfaz en ventana de app (Chrome/Edge/Brave) o en Safari.
+            - **Pegar desde Finder (`⌘C` → `⌘V`):** soporta múltiples archivos y carpetas completas (hasta +2 TB sin copiar nada) directamente desde el portapapeles de macOS.
+            - **Integración macOS:** mostrar archivos recibidos en **Finder**, carpeta rápida `Movies`, prevención de suspensión durante envíos largos (`caffeinate`) y botón **Cerrar Pásalo** en *Ajustes*.
+            - Muestra el sistema operativo (**Mac** / **Windows**) de cada equipo descubierto en la lista.
           NOTES
           fi

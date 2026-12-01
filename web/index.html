@@ -90,7 +90,7 @@ try {
         <button type="button" class="action action-send" id="goSend">
           <div class="action-top">
             <span class="bubble"><svg class="ic lg"><use href="icons.svg#i-arrow-up-right"/></svg></span>
-            <span class="kbd-pill">Ctrl+O · Ctrl+V</span>
+            <span class="kbd-pill" id="homeKbdPill">Ctrl+O · Ctrl+V</span>
           </div>
           <h2>Enviar</h2>
           <p>Elige, arrastra o pega archivos y envíalos por código P2P o a tus equipos vinculados.</p>
@@ -130,7 +130,7 @@ try {
         <button type="button" class="back" data-back aria-label="Volver"><svg class="ic lg"><use href="icons.svg#i-arrow-left"/></svg></button>
         <div>
           <h1 tabindex="-1">Enviar</h1>
-          <p>Elige, arrastra o pega (<kbd>Ctrl+V</kbd>) qué mandar y escribe el código del otro equipo.</p>
+          <p>Elige, arrastra o pega (<kbd id="sendSubKbd">Ctrl+V</kbd>) qué mandar y escribe el código del otro equipo.</p>
         </div>
       </div>
 
@@ -145,7 +145,7 @@ try {
           <div class="empty dropzone" id="sendEmpty">
             <div class="big"><svg class="ic xl"><use href="icons.svg#i-files"/></svg></div>
             <h3>Elige o arrastra lo que vas a enviar</h3>
-            <p>Puedes soltar archivos aquí, pegarlos con <b>Ctrl+V</b> desde el Explorador o elegir una carpeta de varios TB.</p>
+            <p id="sendDropHint">Puedes soltar archivos aquí, pegarlos con <b>Ctrl+V</b> desde el Explorador o elegir una carpeta de varios TB.</p>
             <div class="btns">
               <button type="button" class="btn btn-primary" id="pickFiles"><svg class="ic"><use href="icons.svg#i-file"/></svg>Archivos</button>
               <button type="button" class="btn btn-ghost" id="pickFolder"><svg class="ic"><use href="icons.svg#i-folder"/></svg>Carpeta</button>
@@ -354,7 +354,7 @@ try {
   <div class="drop-box">
     <div class="drop-ic"><svg class="ic xl"><use href="icons.svg#i-upload"/></svg></div>
     <h2>Suelta tus archivos aquí</h2>
-    <p>Se agregarán automáticamente a la lista de envío.<br>Para carpetas o archivos de más de 100 MB usa <b>Ctrl+C</b> y <b>Ctrl+V</b>.</p>
+    <p id="dropOverlayHint">Se agregarán automáticamente a la lista de envío.<br>Para carpetas o archivos de más de 100 MB usa <b>Ctrl+C</b> y <b>Ctrl+V</b>.</p>
   </div>
 </div>
 
@@ -402,7 +402,7 @@ try {
       <div class="pref-row">
         <div class="grow">
           <b>Tema de la interfaz</b>
-          <span>Cambia entre claro, oscuro o sigue el de Windows.</span>
+          <span>Cambia entre claro, oscuro o sigue el del sistema.</span>
         </div>
         <div class="seg-control" id="themeSeg" role="group" aria-label="Tema de la interfaz">
           <button type="button" data-theme-val="auto">Sistema</button>
@@ -524,8 +524,9 @@ try {
     <div class="set-sec">
       <h3>Acerca de</h3>
       <div class="about" id="setAbout"></div>
-      <div class="line" style="margin-top:12px">
+      <div class="line" style="margin-top:12px;flex-wrap:wrap">
         <button type="button" class="btn btn-ghost btn-sm" id="openDataDir"><svg class="ic"><use href="icons.svg#i-folder-open"/></svg>Abrir carpeta de datos</button>
+        <button type="button" class="btn btn-danger btn-sm" id="btnQuitApp" hidden>Cerrar Pásalo</button>
       </div>
     </div>
   </div>

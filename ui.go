@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -305,6 +306,13 @@ func pruneDropStaging() {
 	}
 }
 
+func copyPasteHint() (fileMgr, copyKey, pasteKey string) {
+	if runtime.GOOS == "darwin" {
+		return "Finder", "⌘C", "⌘V"
+	}
+	return "el Explorador", "Ctrl+C", "Ctrl+V"
+}
+
 func (u *UIServer) pasteFiles(w http.ResponseWriter, r *http.Request) {
 	paths, err := clipboardFilePaths()
 	if err != nil {
@@ -312,7 +320,8 @@ func (u *UIServer) pasteFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(paths) == 0 {
-		fail(w, 400, "No hay archivos copiados en el portapapeles. Copia archivos o carpetas en el Explorador (Ctrl+C) y pega aquí (Ctrl+V).")
+		fm, ck, pk := copyPasteHint()
+		fail(w, 400, fmt.Sprintf("No hay archivos copiados en el portapapeles. Copia archivos o carpetas en %s (%s) y pega aquí (%s).", fm, ck, pk))
 		return
 	}
 	n := u.app.addPaths(paths)
@@ -324,6 +333,7 @@ func (u *UIServer) pasteFiles(w http.ResponseWriter, r *http.Request) {
 }
 
 func (u *UIServer) dropFiles(w http.ResponseWriter, r *http.Request) {
+	_, ck, pk := copyPasteHint()
 	r.Body = http.MaxBytesReader(w, r.Body, dropMaxRequest)
 	mr, err := r.MultipartReader()
 	if err != nil {
@@ -344,7 +354,7 @@ func (u *UIServer) dropFiles(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			_ = os.RemoveAll(dir)
-			fail(w, 400, "El lote arrastrado supera el límite (100 MB). Para archivos grandes o carpetas usa Ctrl+C y Ctrl+V o los botones Archivos / Carpeta.")
+			fail(w, 400, fmt.Sprintf("El lote arrastrado supera el límite (100 MB). Para archivos grandes o carpetas usa %s y %s o los botones Archivos / Carpeta.", ck, pk))
 			return
 		}
 		fname := sanitizeSegment(filepath.Base(strings.ReplaceAll(part.FileName(), "\\", "/")))
@@ -370,7 +380,7 @@ func (u *UIServer) dropFiles(w http.ResponseWriter, r *http.Request) {
 			_ = os.Remove(dst)
 			if n > dropMaxFile {
 				_ = os.RemoveAll(dir)
-				fail(w, 413, fmt.Sprintf("«%s» supera 100 MB: cópialo con Ctrl+C y pégalo aquí con Ctrl+V (funciona hasta +2 TB sin copiar nada).", fname))
+				fail(w, 413, fmt.Sprintf("«%s» supera 100 MB: cópialo con %s y pégalo aquí con %s (funciona hasta +2 TB sin copiar nada).", fname, ck, pk))
 				return
 			}
 			continue
@@ -378,14 +388,14 @@ func (u *UIServer) dropFiles(w http.ResponseWriter, r *http.Request) {
 		total += n
 		if total > dropMaxRequest {
 			_ = os.RemoveAll(dir)
-			fail(w, 413, "El lote arrastrado supera 128 MB: usa Ctrl+C / Ctrl+V o el botón Carpeta para envíos grandes.")
+			fail(w, 413, fmt.Sprintf("El lote arrastrado supera 128 MB: usa %s / %s o el botón Carpeta para envíos grandes.", ck, pk))
 			return
 		}
 		paths = append(paths, dst)
 	}
 	if len(paths) == 0 {
 		_ = os.RemoveAll(dir)
-		fail(w, 400, "No se recibieron archivos válidos. Si arrastraste una carpeta, usa Ctrl+C / Ctrl+V o el botón Carpeta.")
+		fail(w, 400, fmt.Sprintf("No se recibieron archivos válidos. Si arrastraste una carpeta, usa %s / %s o el botón Carpeta.", ck, pk))
 		return
 	}
 	added := u.app.addPaths(paths)

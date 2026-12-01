@@ -1,21 +1,21 @@
 # Pásalo
 
-Pasa archivos y carpetas (incluso de más de 2 TB) de un computador Windows a otro:
+Pasa archivos y carpetas (incluso de más de 2 TB) entre computadores **Windows y Mac**:
 - **En distintos Wi-Fi o ciudades SIN CUENTAS (ej. Bogotá ↔ Riohacha):** quien recibe abre **Recibir** y obtiene un código corto (ej. `482-sol-mar`). Se lo pasa por WhatsApp a quien envía, este lo escribe en **Enviar → Conectar** y listo: conexión **P2P directa cifrada (WebRTC + yamux + TLS)** sin crear cuentas ni instalar nada aparte.
 - **En el mismo Wi-Fi o cable:** aparecen solos automáticamente sin internet ni servidor.
-- **Mis propios equipos (Tailscale opcional en Ajustes):** si quieres tener tus propios PCs vinculados siempre sin escribir código.
+- **Mis propios equipos (Tailscale opcional en Ajustes):** si quieres tener tus propios PCs o Mac vinculados siempre sin escribir código.
 
 ## Cómo se usa
 
 **Entre ciudades o distintos Wi-Fi (sin cuentas, para enviarle a cualquier persona):**
 1. **Equipo que recibe:** abrir Pásalo → **Recibir** → copiar el código corto (ej. `482-sol-mar`) y pasarlo por WhatsApp.
-2. **Equipo que envía:** abrir Pásalo → **Enviar** → elegir/arrastrar/pegar archivos → escribir `482-sol-mar` en **Conectar por código** → tocar el equipo cuando aparezca.
+2. **Equipo que envía:** abrir Pásalo → **Enviar** → elegir/arrastrar/pegar archivos (`Ctrl+V` en Windows, `⌘V` en Mac) → escribir `482-sol-mar` en **Conectar por código** → tocar el equipo cuando aparezca.
 3. El que recibe pulsa **Aceptar** (se puede quitar en *Preguntarme antes de recibir*). Los archivos van cifrados de computador a computador y se pueden pausar y reanudar aunque pesen más de 2 TB.
 
 **En la misma red (Wi-Fi o cable):**
 - Abre **Recibir** en un equipo y **Enviar** en el otro: se encuentran automáticamente sin escribir nada.
 
-**Desde el Explorador de archivos:** en **Ajustes → Instalar en este equipo** (o el botón del inicio). Después:
+**Desde el Explorador de archivos (Windows):** en **Ajustes → Instalar en este equipo** (o el botón del inicio). Después:
 
 - Clic derecho en un archivo o carpeta → **Enviar con Pásalo** (en Windows 11: *Mostrar más opciones* primero).
 - Con muchos archivos: clic derecho → **Enviar a → Pásalo**.
@@ -39,12 +39,19 @@ Para quitarlo: *Quitar de Compartir* en Ajustes.
 Si no aparece el otro equipo: escribir su dirección en *¿No aparece? Conéctalo con su dirección*
 (se ve en la pantalla Recibir del otro equipo, tanto LAN `192.168.x.x` como Internet `100.x.y.z`).
 
-## Primer uso en Windows
+## Primer uso en Windows y Mac
 
+**Windows:**
 - **SmartScreen** ("Windows protegió su PC"): el programa no está firmado digitalmente. *Más información → Ejecutar de todas formas*.
 - **Firewall**: la primera vez Windows pide permiso de red. Marcar **Redes privadas** y *Permitir acceso*;
   sin eso este equipo puede enviar, pero no recibir en red local.
 - Usa **WebView2** (viene con Windows 10/11 actualizado). Si falta, abre la interfaz con Edge o Chrome.
+
+**Mac (Apple Silicon M1–M4 e Intel):**
+- Descarga **`Pasalo-macos-apple-silicon.zip`** (Mac con chip M1/M2/M3/M4) o **`Pasalo-macos-intel.zip`** (Mac Intel), descomprime y arrastra **`Pasalo.app`** a *Aplicaciones*.
+- **Primera apertura (Gatekeeper):** al no llevar firma de pago de Apple Developer, en macOS Sequoia (15+) abre `Pasalo.app` y luego pulsa **Abrir igualmente** en *Ajustes del Sistema → Privacidad y seguridad* (en versiones anteriores: clic derecho en `Pasalo.app` → **Abrir**). Solo se hace una vez.
+- **Permiso de red local:** si macOS pregunta si Pásalo puede buscar dispositivos en redes locales, pulsa **Permitir**.
+- **Pegar desde Finder:** copia archivos o carpetas con `⌘C` en Finder y pégalos en Pásalo con `⌘V` (sin límite de 100 MB, soporta carpetas de varios TB).
 
 ## Cómo funciona
 
