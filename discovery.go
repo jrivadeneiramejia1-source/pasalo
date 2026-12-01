@@ -183,11 +183,16 @@ func (a *App) seenDevice(d *Device) {
 	a.mu.Lock()
 	old, existed := a.devices[d.ID]
 	if existed {
+		// Si ya lo vemos por Wi-Fi/LAN local reciente, no degradar a conexión remota.
+		if !old.Remote && d.Remote && time.Since(old.LastSeen) <= deviceTTL {
+			a.mu.Unlock()
+			return
+		}
 		d.Manual = d.Manual || old.Manual
 	}
 	a.devices[d.ID] = d
 	a.mu.Unlock()
-	if !existed || old.Name != d.Name || old.Addr != d.Addr || old.Port != d.Port {
+	if !existed || old.Name != d.Name || old.Addr != d.Addr || old.Port != d.Port || old.Remote != d.Remote {
 		a.touch()
 	}
 }
@@ -247,6 +252,9 @@ func (a *App) discoveryLoop(d *Discovery) {
 			for _, m := range manual {
 				go a.pollManual(m)
 			}
+			if a.remote != nil {
+				a.remote.scanPeers()
+			}
 		}
 		a.pruneDevices()
 	}
@@ -256,7 +264,11 @@ func (a *App) pruneDevices() {
 	a.mu.Lock()
 	changed := false
 	for id, dv := range a.devices {
-		if time.Since(dv.LastSeen) > deviceTTL {
+		ttl := deviceTTL
+		if dv.Remote {
+			ttl = 15 * time.Second
+		}
+		if time.Since(dv.LastSeen) > ttl {
 			delete(a.devices, id)
 			changed = true
 		}
@@ -283,12 +295,23 @@ func parseHostPort(s string) (host string, port int) {
 }
 
 type probeResult struct {
-	info peerInfo
-	port int
-	fp   string
+	info   peerInfo
+	port   int
+	fp     string
+	remote bool
 }
 
 func (a *App) probe(host string, port int) (*probeResult, error) {
+	useRemote := a.remote != nil && a.remote.connected() && isTailscaleHost(host)
+	if useRemote {
+		pr, err := a.remote.probeRemotePeer(host, port)
+		if err == nil {
+			pr.remote = true
+			return pr, nil
+		}
+		return nil, err
+	}
+
 	ports := []int{port}
 	if port == 0 {
 		ports = ports[:0]
@@ -334,18 +357,21 @@ func (a *App) probe(host string, port int) (*probeResult, error) {
 	return nil, last
 }
 
-// addManual intenta conectar con una IP escrita por la persona.
+// addManual intenta conectar con una IP escrita por la persona (LAN o remota 100.x.y.z).
 func (a *App) addManual(addr string) error {
 	host, port := parseHostPort(addr)
 	if host == "" {
-		return fmt.Errorf("escribe la dirección que aparece en el otro equipo, por ejemplo 192.168.1.25")
+		return fmt.Errorf("escribe la dirección que aparece en el otro equipo, por ejemplo 192.168.1.25 o 100.x.y.z")
 	}
 	if ip := net.ParseIP(host); ip == nil && strings.ContainsAny(host, " /\\") {
 		return fmt.Errorf("esa dirección no es válida")
 	}
 	pr, err := a.probe(host, port)
 	if err != nil {
-		return fmt.Errorf("no encontré Pásalo en %s. Revisa que esté abierto allá y que ambos estén en la misma red", host)
+		if isTailscaleHost(host) && (a.remote == nil || !a.remote.connected()) {
+			return fmt.Errorf("para conectar a %s primero activa «Enviar por Internet» en ambos equipos", host)
+		}
+		return fmt.Errorf("no encontré Pásalo en %s. Revisa que esté abierto allá y conectado a la red", host)
 	}
 	if pr.info.ID == a.cfg.DeviceID {
 		return fmt.Errorf("esa es la dirección de este mismo equipo")
@@ -356,7 +382,7 @@ func (a *App) addManual(addr string) error {
 	a.mu.Lock()
 	a.manual[net.JoinHostPort(host, strconv.Itoa(pr.port))] = true
 	a.mu.Unlock()
-	a.seenDevice(&Device{ID: pr.info.ID, Name: cleanName(pr.info.Name), OS: pr.info.OS, Addr: host, Port: pr.port, FP: pr.fp, Manual: true})
+	a.seenDevice(&Device{ID: pr.info.ID, Name: cleanName(pr.info.Name), OS: pr.info.OS, Addr: host, Port: pr.port, FP: pr.fp, Manual: true, Remote: pr.remote})
 	return nil
 }
 
@@ -366,7 +392,7 @@ func (a *App) pollManual(hostport string) {
 	if err != nil || !pr.info.Receiving {
 		return
 	}
-	a.seenDevice(&Device{ID: pr.info.ID, Name: cleanName(pr.info.Name), OS: pr.info.OS, Addr: host, Port: pr.port, FP: pr.fp, Manual: true})
+	a.seenDevice(&Device{ID: pr.info.ID, Name: cleanName(pr.info.Name), OS: pr.info.OS, Addr: host, Port: pr.port, FP: pr.fp, Manual: true, Remote: pr.remote})
 }
 
 func envOr(key, def string) string {

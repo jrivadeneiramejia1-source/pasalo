@@ -162,7 +162,7 @@ function render() {
     lastOpenSeq = st.openSeq;
     if (st.openMode === "send") {
       for (const t of st.transfers) {
-        if (t.dir === "send" && !["preparing", "waiting", "active"].includes(t.status)) dismissed.add(t.id);
+        if (t.dir === "send" && !isBusyStatus(t.status)) dismissed.add(t.id);
       }
       go("send");
     }
@@ -195,9 +195,50 @@ function makeTransferRow() {
     <div class="prog"><div class="progress"><div class="bar"></div></div><div class="line"><span class="l"></span><span class="r"></span></div></div>`;
   return li;
 }
+const isBusyStatus = (s) => s === "preparing" || s === "waiting" || s === "active" || s === "reconnecting";
+async function copyText(text, label = "Copiado al portapapeles.") {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(label, "ok");
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.append(ta); ta.select();
+    try { document.execCommand("copy"); toast(label, "ok"); } catch { toast("No pude copiar automáticamente.", "info"); }
+    ta.remove();
+  }
+}
+
+function renderRemoteBar(el, mode) {
+  const r = st.remote || { state: "off" };
+  const sig = JSON.stringify([r.state, r.ip || "", r.account || "", r.error || "", mode]);
+  if (el.dataset.sig === sig) return;
+  el.dataset.sig = sig;
+  el.className = "remote-bar" + (r.state === "connected" ? " is-ok" : r.state === "needs_login" ? " is-warn" : "");
+  if (r.state === "off") {
+    el.innerHTML = `<div class="grow"><b>¿El otro equipo está en otro Wi-Fi o ciudad?</b><span>Activa la conexión por Internet (integrada, sin instalar nada).</span></div>
+      <button class="btn btn-ghost btn-sm" data-rem="enable">${ic("wifi")}Activar por Internet</button>`;
+  } else if (r.state === "starting") {
+    el.innerHTML = `${ic("loader-circle", "spin")}<div class="grow"><b>Conectando por Internet…</b><span>Preparando túnel cifrado directo.</span></div>
+      <button class="btn btn-quiet btn-sm" data-rem="disable">Cancelar</button>`;
+  } else if (r.state === "needs_login") {
+    el.innerHTML = `<div class="grow"><b>Inicia sesión una vez para conectar por Internet</b><span>Usa la misma cuenta gratuita en ambos computadores.</span></div>
+      <button class="btn btn-primary btn-sm" data-rem="open-auth">${ic("external-link")}Iniciar sesión</button>`;
+  } else if (r.state === "connected") {
+    const info = mode === "recv"
+      ? `Dirección remota: <span class="mono">${esc(r.ip || "")}</span>${r.account ? " · " + esc(r.account) : ""}`
+      : `Buscando también tus equipos remotos${r.account ? " (" + esc(r.account) + ")" : ""}`;
+    el.innerHTML = `<div class="grow"><b>Conectado por Internet</b><span>${info}</span></div>` +
+      (mode === "recv" && r.ip ? `<button class="btn btn-ghost btn-sm" data-copy="${esc(r.ip)}">${ic("copy")}Copiar IP</button>` : `<button class="btn btn-quiet btn-sm" data-open-settings>Ajustes</button>`);
+  } else {
+    el.innerHTML = `<div class="grow"><b>No se pudo conectar por Internet</b><span>${esc(r.error || "Intenta de nuevo.")}</span></div>
+      <button class="btn btn-ghost btn-sm" data-rem="enable">Reintentar</button>`;
+  }
+}
+
 function updateTransferRow(li, t) {
   const send = t.dir === "send";
-  const busy = t.status === "preparing" || t.status === "waiting" || t.status === "active";
+  const busy = isBusyStatus(t.status);
   li.classList.toggle("busy", busy);
   li.classList.toggle("is-recv", !send);
   li.dataset.id = t.id;
@@ -206,13 +247,14 @@ function updateTransferRow(li, t) {
   if (fi.dataset.dir !== t.dir) { fi.dataset.dir = t.dir; fi.innerHTML = ic(send ? "arrow-up-right" : "arrow-down-to-line"); }
   const peer = t.peer || "otro equipo";
   const titles = {
-    send: { preparing: "Preparando envío a " + peer, waiting: "Esperando a " + peer, active: "Enviando a " + peer, done: "Enviado a " + peer, error: "No se pudo enviar a " + peer, rejected: peer + " rechazó el envío", canceled: "Envío a " + peer + " cancelado" },
+    send: { preparing: "Preparando envío a " + peer, waiting: "Esperando a " + peer, active: "Enviando a " + peer, reconnecting: "Reconectando con " + peer, done: "Enviado a " + peer, error: "No se pudo enviar a " + peer, rejected: peer + " rechazó el envío", canceled: "Envío a " + peer + " cancelado" },
     recv: { active: "Recibiendo de " + peer, done: "Recibido de " + peer, error: "No se pudo recibir de " + peer, canceled: "Recepción de " + peer + " cancelada" },
   };
   setText($(".name", li), (titles[send ? "send" : "recv"][t.status]) || peer);
 
   let meta;
   if (t.status === "active" && t.current) meta = t.current;
+  else if (t.status === "reconnecting") meta = t.err || "Progreso guardado; reconectando…";
   else if (t.status === "waiting") meta = "Esperando que acepten en el otro equipo";
   else if ((t.status === "error" || t.status === "canceled" || t.status === "rejected") && t.err) meta = t.err;
   else meta = [t.files ? plural(t.files, "archivo", "archivos") : "", t.total ? fmtBytes(t.total) : "", ago(t.ended || t.started)].filter(Boolean).join(" · ");
@@ -221,7 +263,7 @@ function updateTransferRow(li, t) {
   const pill = $(".pill", li);
   const pct = t.total ? Math.min(100, Math.floor((t.done / t.total) * 100)) : 0;
   const P = {
-    preparing: ["busy", "Preparando"], waiting: ["busy", "Esperando"], active: ["busy", pct + "%"],
+    preparing: ["busy", "Preparando"], waiting: ["busy", "Esperando"], active: ["busy", pct + "%"], reconnecting: ["warn", "Reconectando"],
     done: ["ok", "Listo"], error: ["bad", "Falló"], rejected: ["bad", "Rechazado"], canceled: ["warn", "Cancelado"],
   }[t.status] || ["busy", t.status];
   pill.className = "pill " + P[0];
@@ -230,10 +272,10 @@ function updateTransferRow(li, t) {
   setHidden($(".act-open", li), !(t.dir === "recv" && t.status === "done" && t.canReveal));
   setHidden($(".act-rm", li), busy);
   if (busy) {
-    const indet = t.status !== "active" || !t.total;
+    const indet = (t.status !== "active" && t.status !== "reconnecting") || !t.total;
     $(".progress", li).classList.toggle("indet", indet);
     $(".bar", li).style.transform = indet ? "" : `scaleX(${t.done / t.total})`;
-    setText($(".l", li), t.status === "active" ? `${fmtBytes(t.done)} de ${fmtBytes(t.total)}` : "");
+    setText($(".l", li), (t.status === "active" || t.status === "reconnecting") ? `${fmtBytes(t.done)} de ${fmtBytes(t.total)}` : "");
     setText($(".r", li), t.status === "active" && t.speed > 0 ? `${fmtBytes(t.speed)}/s · faltan ${fmtEta(t.eta)}` : "");
   }
 }
@@ -256,7 +298,7 @@ function renderHome() {
   reconcile(list, items, (t) => t.id, makeTransferRow, updateTransferRow);
   const ig = st.integration;
   setHidden($("#installBanner"), !(ig.supported && !ig.installed && store.get("pasalo.hideInstall") !== "1"));
-  $("#clearRecent").disabled = !items.some((t) => !["preparing", "waiting", "active"].includes(t.status));
+  $("#clearRecent").disabled = !items.some((t) => !isBusyStatus(t.status));
 }
 
 /* ---- enviar ---- */
@@ -293,9 +335,12 @@ function updateDevice(b, d) {
   b.dataset.id = d.id;
   const nameEl = $(".name", b);
   const label = d.name;
-  if (nameEl.firstChild?.nodeValue !== label || !!$(".tag-manual", nameEl) !== d.manual) {
+  const wantRemote = !!d.remote;
+  const wantManual = !!d.manual && !wantRemote;
+  if (nameEl.firstChild?.nodeValue !== label || !!$(".tag-manual", nameEl) !== wantManual || !!$(".tag-remote", nameEl) !== wantRemote) {
     nameEl.textContent = label;
-    if (d.manual) { const t = document.createElement("span"); t.className = "tag-manual"; t.textContent = "por IP"; nameEl.append(t); }
+    if (wantRemote) { const t = document.createElement("span"); t.className = "tag-remote"; t.textContent = "Por Internet"; nameEl.append(t); }
+    else if (wantManual) { const t = document.createElement("span"); t.className = "tag-manual"; t.textContent = "por IP"; nameEl.append(t); }
   }
   setText($(".meta", b), d.addr);
 }
@@ -330,10 +375,11 @@ function renderSend() {
 
   reconcile($("#deviceList"), st.devices, (d) => d.id, makeDevice, updateDevice);
   setHidden($("#noDevices"), st.devices.length > 0);
+  renderRemoteBar($("#sendRemoteBar"), "send");
   const line = $("#scanLine");
-  if (!st.discoveryOk) {
+  if (!st.discoveryOk && st.remote?.state !== "connected") {
     line.innerHTML = "Búsqueda automática no disponible";
-    line.title = "Otro programa usa el puerto de búsqueda. Conecta con la dirección IP.";
+    line.title = "Otro programa usa el puerto de búsqueda. Conecta con la dirección IP o activa Por Internet.";
   } else if (line.firstChild?.className !== "scan-dot") {
     line.innerHTML = '<span class="scan-dot"></span>Buscando…';
     line.removeAttribute("title");
@@ -349,6 +395,7 @@ function renderSendPanel(t) {
     preparing: ["Preparando…", "Revisando los archivos."],
     waiting: [`Esperando a ${peer}…`, "En el otro equipo debe pulsar Aceptar."],
     active: [`Enviando a ${peer}`, `Archivo ${Math.min(t.filesDone + 1, t.files)} de ${t.files}`],
+    reconnecting: [`Reconectando con ${peer}…`, t.err || "El progreso quedó guardado. Reintentando automáticamente."],
     done: [`¡Listo! Enviado a ${peer}`, `${plural(t.files, "archivo", "archivos")} · ${fmtBytes(t.total)}`],
     error: ["No se pudo enviar", t.err],
     rejected: [`${peer} rechazó el envío`, "Puedes intentarlo de nuevo cuando quieras."],
@@ -356,11 +403,11 @@ function renderSendPanel(t) {
   }[t.status] || ["", ""];
   setText($("#tpTitle"), T[0]);
   setText($("#tpSub"), T[1]);
-  const indet = t.status === "preparing" || t.status === "waiting" || (t.status === "active" && !t.total);
+  const indet = t.status === "preparing" || t.status === "waiting" || ((t.status === "active" || t.status === "reconnecting") && !t.total);
   $("#tpProg").classList.toggle("indet", indet);
   $("#tpBar").style.transform = indet ? "" : `scaleX(${t.status === "done" ? 1 : t.done / t.total})`;
-  setText($("#tpPct"), t.status === "active" ? pct + "%" : t.status === "done" ? "100%" : "");
-  setText($("#tpSpeed"), t.status === "active" && t.speed > 0 ? `${fmtBytes(t.speed)}/s · faltan ${fmtEta(t.eta)}` : t.status === "active" ? `${fmtBytes(t.done)} de ${fmtBytes(t.total)}` : "");
+  setText($("#tpPct"), (t.status === "active" || t.status === "reconnecting") ? pct + "%" : t.status === "done" ? "100%" : "");
+  setText($("#tpSpeed"), t.status === "active" && t.speed > 0 ? `${fmtBytes(t.speed)}/s · faltan ${fmtEta(t.eta)}` : (t.status === "active" || t.status === "reconnecting") ? `${fmtBytes(t.done)} de ${fmtBytes(t.total)}` : "");
   setText($("#tpFile"), t.current || "");
 }
 
@@ -374,14 +421,21 @@ function renderReceive() {
   $("#rxToggle").className = "btn " + (on ? "btn-ghost" : "btn-coral");
   const ips = $("#rxIps");
   const labels = st.device.ips.map((ip) => (st.device.port === 47625 ? ip : `${ip}:${st.device.port}`));
-  const sig = labels.join("|");
+  const remIp = st.remote?.state === "connected" ? (st.remote.ip || "") : "";
+  const sig = labels.join("|") + "::" + remIp;
   if (ips.dataset.sig !== sig) {
     ips.dataset.sig = sig;
-    ips.innerHTML = labels.length
-      ? labels.map((l) => `<span class="chip-ip mono" title="Dirección de este equipo en la red">${esc(l)}</span>`).join("")
-      : '<span class="faint">Sin conexión a una red</span>';
+    let html = "";
+    if (remIp) {
+      html += `<button type="button" class="chip-ip remote mono" data-copy="${esc(remIp)}" title="Dirección por Internet (clic para copiar)">${ic("copy")}Internet: ${esc(remIp)}</button>`;
+    }
+    html += labels.map((l) => `<span class="chip-ip mono" title="Dirección en tu Wi-Fi / red local">${esc(l)}</span>`).join("");
+    ips.innerHTML = html || '<span class="faint">Sin conexión a una red</span>';
   }
+  renderRemoteBar($("#rxRemoteBar"), "recv");
   setText($("#destPath"), st.dest);
+  setHidden($("#destFree"), !st.destFree);
+  if (st.destFree) setText($("#destFree"), "Espacio libre en este disco: " + fmtBytes(st.destFree));
   const chips = $("#destChips");
   const opts = st.destOptions.map((o) => ({ ...o, on: same(o.path, st.dest) }));
   const custom = !opts.some((o) => o.on);
@@ -445,6 +499,20 @@ function renderIncoming() {
 /* ---- ajustes ---- */
 function renderSettings() {
   if (!$("#ovSettings").hidden) {
+    const r = st.remote || { state: "off" };
+    setHidden($("#remOff"), r.state !== "off");
+    setHidden($("#remStarting"), r.state !== "starting");
+    setHidden($("#remLogin"), r.state !== "needs_login");
+    setHidden($("#remConnected"), r.state !== "connected");
+    setHidden($("#remError"), r.state !== "error");
+    if (r.state === "connected") {
+      $("#remInfo").innerHTML =
+        `Dirección remota: <span class="mono">${esc(r.ip || "—")}</span>` +
+        (r.account ? ` · Cuenta: <b>${esc(r.account)}</b>` : "") +
+        (r.dnsName ? `<br>Nombre en red: <span class="mono">${esc(r.dnsName)}</span>` : "");
+    }
+    if (r.state === "error") setText($("#remErrMsg"), r.error || "Error al conectar.");
+
     const ig = st.integration;
     setHidden($("#setWin"), !ig.supported);
     setHidden($("#setNotInstalled"), ig.installed);
@@ -460,7 +528,8 @@ function renderSettings() {
     const dev = st.device;
     $("#setAbout").innerHTML =
       `Pásalo ${esc(st.version)}<br>` +
-      `Dirección: <span class="mono">${esc(dev.ips.join(", ") || "sin red")}</span> · puerto <span class="mono">${dev.port}</span><br>` +
+      `Dirección local: <span class="mono">${esc(dev.ips.join(", ") || "sin red")}</span> · puerto <span class="mono">${dev.port}</span><br>` +
+      (r.state === "connected" && r.ip ? `Dirección por Internet: <span class="mono">${esc(r.ip)}</span><br>` : "") +
       `Búsqueda automática: ${st.discoveryOk ? "activa" : "no disponible"}<br>` +
       `Datos: <span class="mono">${esc(st.dataDir)}</span>`;
   }
@@ -496,6 +565,15 @@ function bind() {
   $("#sendItems").addEventListener("click", (e) => {
     const x = e.target.closest(".x-btn");
     if (x) act("files/remove", { id: x.closest(".row").dataset.id });
+  });
+
+  // Acciones delegadas para barras de conexión por Internet y copiar IP
+  document.addEventListener("click", (e) => {
+    const remBtn = e.target.closest("[data-rem]");
+    if (remBtn) { act("remote", { action: remBtn.dataset.rem }); return; }
+    const copyBtn = e.target.closest("[data-copy]");
+    if (copyBtn) { copyText(copyBtn.dataset.copy, "Dirección copiada."); return; }
+    if (e.target.closest("[data-open-settings]")) { openSettings(); }
   });
 
   const manual = async () => {
@@ -535,13 +613,25 @@ function bind() {
   $("#raCancel").onclick = () => act("transfer/cancel", { id: $("#rxActive").dataset.id });
   bindTransferList($("#rxList"));
   bindTransferList($("#recentList"));
-  $("#clearRecent").onclick = () => st.transfers.filter((t) => !["preparing", "waiting", "active"].includes(t.status)).forEach((t) => act("transfer/remove", { id: t.id }));
+  $("#clearRecent").onclick = () => st.transfers.filter((t) => !isBusyStatus(t.status)).forEach((t) => act("transfer/remove", { id: t.id }));
 
   // solicitud entrante
   const respond = (accept) => { const id = $("#ovIncoming").dataset.id; if (id) act("incoming/respond", { id, accept }); };
   $("#inYes").onclick = () => respond(true);
   $("#inNo").onclick = () => respond(false);
   $("#inChange").onclick = () => act("dest/pick");
+
+  // ajustes: conexión por Internet
+  $("#remEnable").onclick = () => act("remote", { action: "enable" });
+  $("#remRetry").onclick = () => act("remote", { action: "enable" });
+  $("#remOpenAuth").onclick = () => act("remote", { action: "open-auth" });
+  $("#remCopyAuth").onclick = () => { if (st.remote?.authUrl) copyText(st.remote.authUrl, "Enlace de inicio de sesión copiado."); };
+  $("#remCopyIp").onclick = () => { if (st.remote?.ip) copyText(st.remote.ip, "Dirección remota copiada."); };
+  $("#remDisable").onclick = () => act("remote", { action: "disable" });
+  $("#remCancelStart").onclick = () => act("remote", { action: "disable" });
+  $("#remCancelLogin").onclick = () => act("remote", { action: "disable" });
+  $("#remDisableErr").onclick = () => act("remote", { action: "disable" });
+  $("#remLogout").onclick = async () => { if (await act("remote", { action: "logout" })) toast("Sesión remota cerrada.", "ok"); };
 
   // ajustes
   const saveName = async () => { const r = await act("settings", { name: $("#setName").value }); if (r) toast("Nombre guardado.", "ok"); };

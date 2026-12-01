@@ -19,7 +19,7 @@ jobs:
         run: |
           mkdir -p dist
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
-            go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=1.1.0" -o dist/Pasalo.exe .
+            go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=2.0.0" -o dist/Pasalo.exe .
       - uses: actions/upload-artifact@v4
         with:
           name: Pasalo-windows-x64

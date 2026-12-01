@@ -17,7 +17,7 @@ import (
 )
 
 // version se reemplaza al compilar (-ldflags "-X main.version=...").
-var version = "1.1.0"
+var version = "2.0.0"
 
 const defaultUIPort = 47611
 
@@ -81,6 +81,10 @@ func main() {
 	}
 
 	app := newApp(dataDir)
+	defer func() {
+		setKeepAwake(false)
+		app.remote.stop()
+	}()
 	cert, fp, err := loadOrCreateCert(dataDir)
 	if err != nil {
 		log.Fatalf("no pude crear el certificado: %v", err)
@@ -91,6 +95,9 @@ func main() {
 	}
 	app.discPort = *discPort
 	app.startDiscovery(*discPort, *discExtra)
+	if app.cfg.RemoteEnabled {
+		_ = app.remote.start()
+	}
 	app.refreshIntegration()
 	if len(paths) > 0 {
 		app.addPaths(paths)

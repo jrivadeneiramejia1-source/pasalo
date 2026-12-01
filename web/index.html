@@ -26,7 +26,7 @@
     <section class="view" id="view-home" hidden>
       <div class="hero">
         <h1>Pasa archivos entre computadores</h1>
-        <p>Por la misma red Wi-Fi o por cable. Sin Bluetooth, sin cuentas y sin internet. Lo que envías va directo al otro equipo.</p>
+        <p>Por el mismo Wi-Fi o por Internet entre ciudades, incluso carpetas de más de 2 TB con reanudación automática. Directo de computador a computador.</p>
       </div>
       <div class="actions">
         <button class="action action-send" id="goSend">
@@ -69,7 +69,7 @@
           <div class="empty" id="sendEmpty">
             <div class="big"><svg class="ic xl"><use href="icons.svg#i-files"/></svg></div>
             <h3>Elige lo que quieres enviar</h3>
-            <p>Puedes escoger varios archivos o una carpeta completa.</p>
+            <p>Puedes escoger varios archivos o una carpeta completa (incluso de varios TB).</p>
             <div class="btns">
               <button class="btn btn-primary" id="pickFiles"><svg class="ic"><use href="icons.svg#i-file"/></svg>Archivos</button>
               <button class="btn btn-ghost" id="pickFolder"><svg class="ic"><use href="icons.svg#i-folder"/></svg>Carpeta</button>
@@ -91,14 +91,15 @@
           <div id="devicesPanel">
             <div class="empty" id="noDevices">
               <div class="radar"><i></i><i></i><i></i><div class="core"><svg class="ic lg"><use href="icons.svg#i-wifi"/></svg></div></div>
-              <h3>Buscando equipos cerca…</h3>
-              <p>En el otro computador abre <b>Pásalo</b> y pulsa <b>Recibir</b>. Los dos deben estar en la misma red.</p>
+              <h3>Buscando equipos…</h3>
+              <p>En el otro computador abre <b>Pásalo</b> y pulsa <b>Recibir</b>. Si está en otra ciudad, activa <b>Enviar por Internet</b> abajo.</p>
             </div>
             <div class="devices" id="deviceList"></div>
+            <div class="remote-bar" id="sendRemoteBar"></div>
             <details class="manual" id="manual">
               <summary><svg class="ic"><use href="icons.svg#i-link"/></svg>¿No aparece? Conéctalo con su dirección</summary>
               <div class="line">
-                <input class="field mono" id="manualAddr" placeholder="Ej. 192.168.1.25" inputmode="decimal" autocomplete="off" spellcheck="false">
+                <input class="field mono" id="manualAddr" placeholder="Ej. 192.168.1.25 o 100.x.y.z" inputmode="decimal" autocomplete="off" spellcheck="false">
                 <button class="btn btn-ghost" id="manualGo">Conectar</button>
               </div>
               <p class="hint">La dirección aparece en la pantalla <b>Recibir</b> del otro equipo.</p>
@@ -150,6 +151,7 @@
           <h2 id="rxTitle">Listo para recibir</h2>
           <p class="as" id="rxAs">Los otros equipos te ven como <b id="rxName"></b></p>
           <div class="ips" id="rxIps"></div>
+          <div class="remote-bar" id="rxRemoteBar" style="width:100%"></div>
           <div class="rx-actions">
             <button class="btn btn-ghost" id="rxToggle">Dejar de recibir</button>
           </div>
@@ -159,7 +161,7 @@
           <div class="card-title"><span class="grow">Guardar en</span></div>
           <div class="dest-path">
             <span class="fi"><svg class="ic"><use href="icons.svg#i-folder-open"/></svg></span>
-            <div class="grow"><div class="lbl">Carpeta de destino</div><div class="p" id="destPath"></div></div>
+            <div class="grow"><div class="lbl">Carpeta de destino</div><div class="p" id="destPath"></div><div class="dest-free" id="destFree" hidden></div></div>
             <button class="btn btn-ghost btn-sm" id="destPick">Cambiar…</button>
           </div>
           <div class="chips" id="destChips" role="group" aria-label="Carpetas rápidas"></div>
@@ -206,6 +208,46 @@
         <button class="btn btn-ghost" id="setNameSave">Guardar</button>
       </div>
       <p class="hint">Así te verán los otros computadores en la lista.</p>
+    </div>
+
+    <div class="set-sec" id="setRemote">
+      <h3>Por Internet (otra ciudad / otro Wi-Fi)</h3>
+      <p class="muted">Conecta computadores lejanos directamente (con Tailscale integrado dentro de Pásalo, sin instalar nada aparte). Soporta archivos de más de 2 TB con reanudación automática.</p>
+      <div id="remOff" style="margin-top:12px">
+        <button class="btn btn-primary" id="remEnable"><svg class="ic"><use href="icons.svg#i-wifi"/></svg>Activar conexión por Internet</button>
+      </div>
+      <div id="remStarting" hidden style="margin-top:12px">
+        <div class="line" style="align-items:center">
+          <svg class="ic spin"><use href="icons.svg#i-loader-circle"/></svg>
+          <span class="grow">Iniciando conexión segura…</span>
+          <button class="btn btn-ghost btn-sm" id="remCancelStart">Cancelar</button>
+        </div>
+      </div>
+      <div id="remLogin" class="warn-box" hidden>
+        <b>Solo falta iniciar sesión (una sola vez).</b>
+        <p style="margin:6px 0 0">Usa la misma cuenta gratuita de Tailscale (Google, Microsoft, Apple o GitHub) en los dos computadores para que se encuentren solos desde cualquier ciudad.</p>
+        <div class="line" style="margin-top:12px;flex-wrap:wrap">
+          <button class="btn btn-primary btn-sm" id="remOpenAuth"><svg class="ic"><use href="icons.svg#i-external-link"/></svg>Abrir inicio de sesión</button>
+          <button class="btn btn-ghost btn-sm" id="remCopyAuth"><svg class="ic"><use href="icons.svg#i-copy"/></svg>Copiar enlace</button>
+          <button class="btn btn-quiet btn-sm" id="remCancelLogin">Desactivar</button>
+        </div>
+      </div>
+      <div id="remConnected" hidden style="margin-top:12px">
+        <div class="ok-line"><svg class="ic"><use href="icons.svg#i-circle-check"/></svg>Conectado por Internet</div>
+        <p class="hint" id="remInfo"></p>
+        <div class="line" style="margin-top:12px;flex-wrap:wrap">
+          <button class="btn btn-ghost btn-sm" id="remCopyIp"><svg class="ic"><use href="icons.svg#i-copy"/></svg>Copiar dirección remota</button>
+          <button class="btn btn-ghost btn-sm" id="remDisable">Desconectar</button>
+          <button class="btn btn-danger btn-sm" id="remLogout">Cambiar cuenta</button>
+        </div>
+      </div>
+      <div id="remError" hidden>
+        <pre class="err-box" id="remErrMsg"></pre>
+        <div class="line" style="margin-top:10px">
+          <button class="btn btn-primary btn-sm" id="remRetry">Reintentar</button>
+          <button class="btn btn-ghost btn-sm" id="remDisableErr">Desactivar</button>
+        </div>
+      </div>
     </div>
 
     <div class="set-sec" id="setWin">

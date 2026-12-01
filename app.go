@@ -41,10 +41,11 @@ type App struct {
 	scanning  bool
 	devices   map[string]*Device
 	manual    map[string]bool // direcciones escritas a mano (se siguen consultando)
-	incoming     []*Incoming
-	transfers    []*Transfer
-	sessions     map[string]*recvSession
-	reservedDirs map[string]bool
+	incoming         []*Incoming
+	transfers        []*Transfer
+	sessions         map[string]*recvSession
+	canceledSessions map[string]time.Time
+	reservedDirs     map[string]bool
 
 	openSeq  int
 	openMode string
@@ -52,16 +53,19 @@ type App struct {
 	subMu sync.Mutex
 	subs  map[chan struct{}]struct{}
 
-	nudge chan struct{}
-	disc  *Discovery
-	win   Window
+	nudge  chan struct{}
+	disc   *Discovery
+	remote *remoteManager
+	win    Window
 
 	integration Integration
 
-	cacheMu   sync.Mutex
-	cacheAt   time.Time
-	cacheDest []FolderOption
-	cacheIPs  []string
+	cacheMu       sync.Mutex
+	cacheAt       time.Time
+	cacheDest     []FolderOption
+	cacheIPs      []string
+	cacheDestFree uint64
+	cacheFreeDir  string
 }
 
 func (a *App) window() Window {
@@ -102,6 +106,7 @@ type Device struct {
 	Port     int       `json:"port"`
 	FP       string    `json:"-"`
 	Manual   bool      `json:"manual"`
+	Remote   bool      `json:"remote,omitempty"`
 	LastSeen time.Time `json:"-"`
 }
 
@@ -120,7 +125,7 @@ type Transfer struct {
 	ID         string
 	Dir        string // "send" | "recv"
 	Peer       string
-	Status     string // preparing | waiting | active | done | error | canceled | rejected
+	Status     string // preparing | waiting | active | reconnecting | done | error | canceled | rejected
 	Err        string
 	Total      int64
 	Files      int
@@ -166,12 +171,14 @@ type State struct {
 	Selection   []*FileItem     `json:"selection"`
 	Receiving   bool            `json:"receiving"`
 	Dest        string          `json:"dest"`
+	DestFree    uint64          `json:"destFree,omitempty"`
 	DestOptions []FolderOption  `json:"destOptions"`
 	AskConfirm  bool            `json:"askConfirm"`
 	Devices     []*Device       `json:"devices"`
 	Incoming    []*Incoming     `json:"incoming"`
 	Transfers   []TransferView  `json:"transfers"`
 	Integration IntegrationView `json:"integration"`
+	Remote      RemoteView      `json:"remote"`
 	OpenSeq     int             `json:"openSeq"`
 	OpenMode    string          `json:"openMode"`
 	DiscoveryOK bool            `json:"discoveryOk"`
@@ -194,20 +201,23 @@ func (f *FileItem) clone() *FileItem {
 
 func newApp(dataDir string) *App {
 	a := &App{
-		dataDir:      dataDir,
-		cfg:          loadConfig(dataDir),
-		devices:      map[string]*Device{},
-		manual:       map[string]bool{},
-		sessions:     map[string]*recvSession{},
-		reservedDirs: map[string]bool{},
-		subs:         map[chan struct{}]struct{}{},
-		nudge:        make(chan struct{}, 1),
-		win:          noWindow{},
+		dataDir:          dataDir,
+		cfg:              loadConfig(dataDir),
+		devices:          map[string]*Device{},
+		manual:           map[string]bool{},
+		sessions:         map[string]*recvSession{},
+		canceledSessions: map[string]time.Time{},
+		reservedDirs:     map[string]bool{},
+		subs:             map[chan struct{}]struct{}{},
+		nudge:            make(chan struct{}, 1),
+		win:              noWindow{},
 	}
+	a.remote = newRemoteManager(a)
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		log.Printf("no pude crear %s: %v", dataDir, err)
 	}
 	_ = saveConfig(dataDir, a.cfg)
+	go a.pruneOldResumes()
 	return a
 }
 
@@ -299,19 +309,30 @@ func localIPs() []string {
 	return out
 }
 
-// slowInfo devuelve carpetas rápidas e IPs sin tocar el disco ni la red en cada
+// slowInfo devuelve carpetas rápidas, IPs y espacio libre sin tocar el disco ni la red en cada
 // actualización (una carpeta de red caída podría congelar la interfaz).
-func (a *App) slowInfo() ([]FolderOption, []string) {
+func (a *App) slowInfo(destDir string) ([]FolderOption, []string, uint64) {
 	a.cacheMu.Lock()
 	defer a.cacheMu.Unlock()
-	if a.cacheDest == nil || time.Since(a.cacheAt) > 4*time.Second {
+	if a.cacheDest == nil || a.cacheFreeDir != destDir || time.Since(a.cacheAt) > 4*time.Second {
 		a.cacheDest, a.cacheIPs, a.cacheAt = destOptions(), localIPs(), time.Now()
+		a.cacheFreeDir = destDir
+		if free, err := freeDiskSpace(destDir); err == nil {
+			a.cacheDestFree = free
+		} else {
+			a.cacheDestFree = 0
+		}
 	}
-	return a.cacheDest, a.cacheIPs
+	return a.cacheDest, a.cacheIPs, a.cacheDestFree
 }
 
 func (a *App) snapshot() State {
-	opts, ips := a.slowInfo()
+	a.mu.Lock()
+	destDir := a.cfg.DestDir
+	a.mu.Unlock()
+	opts, ips, destFree := a.slowInfo(destDir)
+	remoteView := a.remote.snapshot()
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := time.Now()
@@ -321,6 +342,7 @@ func (a *App) snapshot() State {
 		OS:          runtime.GOOS,
 		Receiving:   a.receiving,
 		Dest:        a.cfg.DestDir,
+		DestFree:    destFree,
 		AskConfirm:  a.cfg.AskConfirm,
 		OpenSeq:     a.openSeq,
 		OpenMode:    a.openMode,
@@ -337,13 +359,18 @@ func (a *App) snapshot() State {
 		Incoming:    []*Incoming{},
 		Transfers:   []TransferView{},
 		Integration: a.integration.view(),
+		Remote:      remoteView,
 	}
 	st.DestOptions = opts
 	for _, it := range a.selection {
 		st.Selection = append(st.Selection, it.clone())
 	}
 	for id, d := range a.devices {
-		if now.Sub(d.LastSeen) > deviceTTL {
+		ttl := deviceTTL
+		if d.Remote {
+			ttl = 15 * time.Second
+		}
+		if now.Sub(d.LastSeen) > ttl {
 			delete(a.devices, id)
 			continue
 		}
@@ -591,11 +618,26 @@ func (a *App) setScanning(v bool) {
 
 // ---------------------------------------------------------------- historial en memoria
 
+func isRunningStatus(status string) bool {
+	return status == "preparing" || status == "waiting" || status == "active" || status == "reconnecting"
+}
+
+func (a *App) updateSleepLocked() {
+	for _, t := range a.transfers {
+		if isRunningStatus(t.Status) {
+			setKeepAwake(true)
+			return
+		}
+	}
+	setKeepAwake(false)
+}
+
 func (a *App) addTransferLocked(t *Transfer) {
 	a.transfers = append([]*Transfer{t}, a.transfers...)
 	if len(a.transfers) > maxHistory {
 		a.transfers = a.transfers[:maxHistory]
 	}
+	a.updateSleepLocked()
 }
 
 func (a *App) addTransfer(t *Transfer) {
@@ -620,9 +662,10 @@ func (a *App) setStatus(t *Transfer, status, errMsg string) {
 	a.mu.Lock()
 	t.Status = status
 	t.Err = errMsg
-	if status != "preparing" && status != "waiting" && status != "active" {
+	if !isRunningStatus(status) {
 		t.Ended = time.Now()
 	}
+	a.updateSleepLocked()
 	a.mu.Unlock()
 	a.touch()
 }
@@ -631,20 +674,20 @@ func (a *App) removeTransfer(id string) {
 	a.mu.Lock()
 	out := a.transfers[:0]
 	for _, t := range a.transfers {
-		running := t.Status == "preparing" || t.Status == "waiting" || t.Status == "active"
-		if t.ID == id && !running {
+		if t.ID == id && !isRunningStatus(t.Status) {
 			continue
 		}
 		out = append(out, t)
 	}
 	a.transfers = out
+	a.updateSleepLocked()
 	a.mu.Unlock()
 	a.touch()
 }
 
 func (a *App) hasActiveSendLocked() bool {
 	for _, t := range a.transfers {
-		if t.Dir == "send" && (t.Status == "preparing" || t.Status == "waiting" || t.Status == "active") {
+		if t.Dir == "send" && isRunningStatus(t.Status) {
 			return true
 		}
 	}

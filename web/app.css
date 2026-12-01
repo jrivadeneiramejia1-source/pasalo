@@ -266,6 +266,13 @@ main { max-width: 1060px; margin: 0 auto; padding: 28px 24px 56px; }
 .device .go { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-weight: 700; color: var(--blue-text); font-size: 14px; }
 .devices { display: flex; flex-direction: column; gap: 10px; }
 .tag-manual { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--bg-2); color: var(--ink-2); margin-left: 6px; }
+.tag-remote { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--ok-soft); color: var(--ok); margin-left: 6px; }
+.remote-bar { margin-top: 14px; padding: 12px 14px; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--line); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13.5px; color: var(--ink-2); text-align: left; }
+.remote-bar.is-ok { border-color: color-mix(in srgb, var(--ok) 40%, var(--line)); background: color-mix(in srgb, var(--ok-soft) 50%, var(--surface)); }
+.remote-bar.is-warn { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); background: var(--warn-soft); color: var(--ink); }
+.remote-bar .grow { flex: 1; min-width: 180px; }
+.remote-bar b { color: var(--ink); display: block; font-size: 13.5px; }
+.dest-free { font-size: 12.5px; color: var(--ink-3); margin-top: 4px; font-weight: 600; }
 
 .manual { margin-top: 16px; border-top: 1px dashed var(--line-strong); padding-top: 14px; }
 .manual summary { cursor: pointer; font-weight: 600; color: var(--ink-2); font-size: 14px; list-style: none; display: flex; align-items: center; gap: 8px; }
@@ -289,7 +296,8 @@ main { max-width: 1060px; margin: 0 auto; padding: 28px 24px 56px; }
 .tpanel { text-align: center; padding: 6px 4px 2px; }
 .tp-ic { width: 76px; height: 76px; border-radius: 50%; margin: 6px auto 14px; display: grid; place-items: center; font-size: 32px; background: var(--blue-soft); color: var(--blue-text); position: relative; }
 .tp-ic .s { position: absolute; inset: 0; display: none; place-items: center; }
-.tpanel[data-state="preparing"] .tp-ic .s-spin, .tpanel[data-state="waiting"] .tp-ic .s-spin, .tpanel[data-state="active"] .tp-ic .s-spin { display: grid; }
+.tpanel[data-state="preparing"] .tp-ic .s-spin, .tpanel[data-state="waiting"] .tp-ic .s-spin, .tpanel[data-state="active"] .tp-ic .s-spin, .tpanel[data-state="reconnecting"] .tp-ic .s-spin { display: grid; }
+.tpanel[data-state="reconnecting"] .tp-ic { background: var(--warn-soft); color: var(--warn); }
 .tpanel[data-state="done"] .tp-ic { background: var(--ok-soft); color: var(--ok); }
 .tpanel[data-state="done"] .tp-ic .s-ok { display: grid; }
 .tpanel[data-state="error"] .tp-ic, .tpanel[data-state="rejected"] .tp-ic { background: var(--bad-soft); color: var(--bad); }
@@ -308,8 +316,8 @@ main { max-width: 1060px; margin: 0 auto; padding: 28px 24px 56px; }
 .tp-stats .pct { color: var(--ink); font-size: 15px; font-weight: 800; }
 .tp-file { margin-top: 12px; font-size: 13px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 4px; }
 .tp-actions { display: flex; gap: 10px; justify-content: center; margin-top: 20px; flex-wrap: wrap; }
-.tpanel:not([data-state="active"]):not([data-state="waiting"]):not([data-state="preparing"]) .only-busy { display: none; }
-.tpanel[data-state="active"] .only-end, .tpanel[data-state="waiting"] .only-end, .tpanel[data-state="preparing"] .only-end { display: none; }
+.tpanel:not([data-state="active"]):not([data-state="waiting"]):not([data-state="preparing"]):not([data-state="reconnecting"]) .only-busy { display: none; }
+.tpanel[data-state="active"] .only-end, .tpanel[data-state="waiting"] .only-end, .tpanel[data-state="preparing"] .only-end, .tpanel[data-state="reconnecting"] .only-end { display: none; }
 .tpanel:not([data-state="done"]) .only-done { display: none; }
 .tpanel[data-state="done"] .only-fail { display: none; }
 .tpanel[data-state="error"] .progress, .tpanel[data-state="rejected"] .progress, .tpanel[data-state="canceled"] .progress { display: none; }
@@ -327,7 +335,8 @@ main { max-width: 1060px; margin: 0 auto; padding: 28px 24px 56px; }
 .rx-status .as { color: var(--ink-2); margin-top: 6px; }
 .rx-status .as b { color: var(--ink); }
 .ips { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 12px; }
-.chip-ip { padding: 4px 10px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); color: var(--ink-2); }
+.chip-ip { padding: 4px 10px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); color: var(--ink-2); display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.chip-ip.remote { background: var(--ok-soft); border-color: color-mix(in srgb, var(--ok) 45%, transparent); color: var(--ok); cursor: pointer; font-weight: 700; }
 .rx-actions { margin-top: 18px; display: flex; gap: 10px; }
 
 .dest-path { display: flex; align-items: center; gap: 14px; padding: 14px; border-radius: 16px; background: var(--surface-2); border: 1px solid var(--line); }
