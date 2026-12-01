@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Pásalo — __DEVICE__</title>
+<style>
+:root {
+  --bg: #f5f7fb; --surface: #ffffff; --surface-2: #eef2f8;
+  --ink: #0f172a; --ink-2: #475569; --ink-3: #64748b;
+  --line: rgba(15,23,42,0.1); --blue: #2563eb; --blue-soft: #e0ebff;
+  --ok: #15803d; --ok-soft: #dcfce7; --bad: #dc2626; --bad-soft: #fee2e2;
+  --radius: 16px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b1120; --surface: #131c31; --surface-2: #1c2740;
+    --ink: #f1f5f9; --ink-2: #94a3b8; --ink-3: #64748b;
+    --line: rgba(255,255,255,0.1); --blue: #3b82f6; --blue-soft: rgba(59,130,246,0.18);
+    --ok: #4ade80; --ok-soft: rgba(74,222,128,0.16); --bad: #f87171; --bad-soft: rgba(248,113,113,0.16);
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: var(--bg); color: var(--ink);
+  padding: env(safe-area-inset-top) 14px calc(24px + env(safe-area-inset-bottom));
+}
+.wrap { max-width: 560px; margin: 0 auto; }
+header {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 16px 2px 12px;
+}
+.brand { display: flex; align-items: center; gap: 10px; }
+.logo {
+  width: 36px; height: 36px; border-radius: 11px; background: var(--blue); color: #fff;
+  display: grid; place-items: center; font-weight: 800; font-size: 18px;
+}
+h1 { margin: 0; font-size: 18px; line-height: 1.2; }
+.sub { color: var(--ink-2); font-size: 12.5px; }
+.pill {
+  padding: 5px 10px; border-radius: 999px; font-size: 12px; font-weight: 700;
+  background: var(--ok-soft); color: var(--ok);
+}
+.card {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 16px; margin-bottom: 14px; box-shadow: 0 2px 10px rgba(0,0,0,0.04);
+}
+.card-h {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 12px;
+}
+h2 { margin: 0; font-size: 16px; }
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 40px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line);
+  background: var(--surface-2); color: var(--ink); font-weight: 700; font-size: 14px;
+  cursor: pointer; text-decoration: none;
+}
+.btn-primary { background: var(--blue); color: #fff; border-color: transparent; }
+.btn-sm { min-height: 34px; padding: 0 11px; font-size: 13px; border-radius: 10px; }
+.btn:disabled { opacity: 0.55; pointer-events: none; }
+.drop {
+  border: 2px dashed var(--line); border-radius: 14px; padding: 20px 14px; text-align: center;
+  background: var(--surface-2); cursor: pointer; display: block;
+}
+.drop input { display: none; }
+.drop strong { display: block; font-size: 15px; margin-bottom: 4px; }
+.drop span { color: var(--ink-2); font-size: 13px; }
+.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.row {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+  border-radius: 12px; background: var(--surface-2);
+}
+.row .grow { flex: 1; min-width: 0; }
+.row .name { font-weight: 600; word-break: break-word; }
+.row .meta { font-size: 12px; color: var(--ink-2); margin-top: 2px; }
+.empty { color: var(--ink-2); font-size: 13.5px; text-align: center; padding: 10px 4px; }
+.prog { height: 8px; background: var(--surface-2); border-radius: 999px; overflow: hidden; margin-top: 10px; }
+.bar { height: 100%; width: 0%; background: var(--blue); transition: width 0.15s; }
+.status { margin-top: 8px; font-size: 13px; color: var(--ink-2); }
+.status.ok { color: var(--ok); font-weight: 600; }
+.status.bad { color: var(--bad); font-weight: 600; }
+textarea {
+  width: 100%; min-height: 76px; padding: 10px 12px; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--surface-2); color: var(--ink);
+  font: inherit; resize: vertical;
+}
+.note {
+  padding: 10px 12px; border-radius: 12px; background: var(--surface-2);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.note pre {
+  margin: 0; white-space: pre-wrap; word-break: break-word; font: inherit;
+}
+.note-foot { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--ink-2); }
+.line { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div class="logo">P</div>
+      <div>
+        <h1>Pásalo</h1>
+        <div class="sub">Conectado a <b id="devName">__DEVICE__</b></div>
+      </div>
+    </div>
+    <span class="pill">Wi-Fi local</span>
+  </header>
+
+  <section class="card">
+    <div class="card-h">
+      <h2>Subir al computador</h2>
+      <span class="sub" id="destName"></span>
+    </div>
+    <label class="drop">
+      <input type="file" id="upInput" multiple>
+      <strong>Toca para elegir fotos, videos o archivos</strong>
+      <span>Se guardan en calidad original directo en el computador.</span>
+    </label>
+    <div id="upProgWrap" hidden>
+      <div class="prog"><div class="bar" id="upBar"></div></div>
+      <div class="status" id="upStatus"></div>
+    </div>
+    <div class="status" id="upResult"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-h">
+      <h2>Descargar del computador</h2>
+      <div style="display:flex;gap:6px">
+        <a class="btn btn-primary btn-sm" id="btnZip" href="/s/__TOKEN__/api/download-all" hidden>Todo (.zip)</a>
+        <button type="button" class="btn btn-sm" id="btnRefresh">Actualizar</button>
+      </div>
+    </div>
+    <ul class="list" id="fileList"></ul>
+    <div class="empty" id="noFiles">El computador aún no ha seleccionado archivos para descargar.</div>
+  </section>
+
+  <section class="card">
+    <div class="card-h">
+      <h2>Texto y enlaces rápidos</h2>
+    </div>
+    <textarea id="txtInput" placeholder="Escribe o pega un enlace o texto para enviarlo al computador…"></textarea>
+    <div class="line">
+      <button type="button" class="btn btn-primary" id="btnSendText">Enviar texto</button>
+      <span class="status" id="txtStatus" style="margin:0"></span>
+    </div>
+    <div class="list" id="noteList" style="margin-top:12px"></div>
+  </section>
+</div>
+
+<script>
+const BASE = "/s/__TOKEN__";
+const $ = (s) => document.querySelector(s);
+const fmtBytes = (n) => {
+  if (!n || n < 0) return "0 B";
+  const u = ["B","KB","MB","GB","TB"];
+  let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i === 0 ? Math.round(n) : n.toFixed(1)) + " " + u[i];
+};
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+async function loadState() {
+  try {
+    const r = await fetch(BASE + "/api/state", { cache: "no-store" });
+    if (!r.ok) throw new Error("Sesión cerrada o enlace vencido.");
+    const st = await r.json();
+    $("#devName").textContent = st.device || "__DEVICE__";
+    $("#destName").textContent = st.destName ? "Destino: " + st.destName : "";
+
+    const list = $("#fileList");
+    const files = st.files || [];
+    $("#noFiles").hidden = files.length > 0;
+    $("#btnZip").hidden = files.length < 2;
+    list.innerHTML = files.map((f) => `
+      <li class="row">
+        <div class="grow">
+          <div class="name">${esc(f.name)}</div>
+          <div class="meta">${fmtBytes(f.size)}</div>
+        </div>
+        <a class="btn btn-primary btn-sm" href="${BASE}/api/download/${f.idx}" download>Descargar</a>
+      </li>`).join("");
+
+    const notes = st.notes || [];
+    $("#noteList").innerHTML = notes.map((n, idx) => `
+      <div class="note">
+        <pre>${esc(n.text)}</pre>
+        <div class="note-foot">
+          <span>${esc(n.from)}</span>
+          <button type="button" class="btn btn-sm" data-copy-idx="${idx}">Copiar</button>
+        </div>
+      </div>`).join("");
+    $("#noteList").querySelectorAll("button[data-copy-idx]").forEach((btn) => {
+      btn.onclick = async () => {
+        const txt = notes[Number(btn.dataset.copyIdx)]?.text || "";
+        try { await navigator.clipboard.writeText(txt); btn.textContent = "Copiado"; setTimeout(() => btn.textContent = "Copiar", 1800); }
+        catch { const ta = document.createElement("textarea"); ta.value = txt; document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove(); btn.textContent = "Copiado"; }
+      };
+    });
+  } catch (e) {
+    $("#noFiles").hidden = false;
+    $("#noFiles").textContent = e.message || "No se pudo conectar con Pásalo.";
+  }
+}
+
+$("#btnRefresh").onclick = loadState;
+
+$("#upInput").addEventListener("change", async (e) => {
+  const files = [...(e.target.files || [])];
+  if (!files.length) return;
+  const wrap = $("#upProgWrap"), bar = $("#upBar"), st = $("#upStatus"), res = $("#upResult");
+  wrap.hidden = false; res.className = "status"; res.textContent = "";
+  let okCount = 0;
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    bar.style.width = "0%";
+    st.textContent = `Subiendo (${i + 1}/${files.length}): ${f.name} (${fmtBytes(f.size)})…`;
+    try {
+      await uploadOne(f, (pct) => { bar.style.width = pct + "%"; });
+      okCount++;
+    } catch (err) {
+      res.className = "status bad";
+      res.textContent = err.message || ("Error subiendo " + f.name);
+      e.target.value = "";
+      return;
+    }
+  }
+  bar.style.width = "100%";
+  st.textContent = "";
+  res.className = "status ok";
+  res.textContent = okCount === 1 ? "Listo: se envió 1 archivo al computador." : `Listo: se enviaron ${okCount} archivos al computador.`;
+  e.target.value = "";
+});
+
+function uploadOne(file, onProg) {
+  return new Promise((resolve, reject) => {
+    const fd = new FormData();
+    if (file.lastModified) fd.append("mtime", String(file.lastModified));
+    fd.append("file", file, file.name);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", BASE + "/api/upload");
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) onProg(Math.round((ev.loaded / ev.total) * 100));
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) resolve();
+      else {
+        let msg = "No se pudo subir " + file.name;
+        try { msg = JSON.parse(xhr.responseText).error || msg; } catch {}
+        reject(new Error(msg));
+      }
+    };
+    xhr.onerror = () => reject(new Error("Se perdió la conexión durante la subida."));
+    xhr.send(fd);
+  });
+}
+
+$("#btnSendText").onclick = async () => {
+  const txt = $("#txtInput").value.trim();
+  const st = $("#txtStatus");
+  if (!txt) return;
+  $("#btnSendText").disabled = true;
+  st.className = "status"; st.textContent = "Enviando…";
+  try {
+    const r = await fetch(BASE + "/api/text", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: txt }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || "No se pudo enviar el texto.");
+    $("#txtInput").value = "";
+    st.className = "status ok"; st.textContent = "Enviado al computador.";
+    loadState();
+  } catch (e) {
+    st.className = "status bad"; st.textContent = e.message;
+  } finally {
+    $("#btnSendText").disabled = false;
+  }
+};
+
+loadState();
+setInterval(loadState, 6000);
+</script>
+</body>
+</html>

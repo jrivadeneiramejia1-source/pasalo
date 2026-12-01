@@ -1,8 +1,9 @@
 # Pásalo
 
-Pasa archivos y carpetas (incluso de más de 2 TB) entre computadores **Windows y Mac**:
+Pasa archivos, carpetas (incluso de más de 2 TB) y texto rápido entre computadores **Windows, Mac y celulares (iPhone/Android)**:
 - **En distintos Wi-Fi o ciudades SIN CUENTAS (ej. Bogotá ↔ Riohacha):** quien recibe abre **Recibir** y obtiene un código corto (ej. `482-sol-mar`). Se lo pasa por WhatsApp a quien envía, este lo escribe en **Enviar → Conectar** y listo: conexión **P2P directa cifrada (WebRTC + yamux + TLS)** sin crear cuentas ni instalar nada aparte.
-- **En el mismo Wi-Fi o cable:** aparecen solos automáticamente sin internet ni servidor.
+- **Con iPhone, Android o PC sin Pásalo (Celular QR):** activa **Celular QR** en el mismo Wi-Fi, escanea el QR con la cámara y sube fotos/videos en calidad original o descarga archivos (o un `.zip` al vuelo) directo desde el navegador.
+- **En el mismo Wi-Fi o cable:** aparecen solos automáticamente sin internet ni servidor, con **Equipos de confianza** (auto-aceptar por certificado TLS) y **texto/enlaces rápidos**.
 - **Mis propios equipos (Tailscale opcional en Ajustes):** si quieres tener tus propios PCs o Mac vinculados siempre sin escribir código.
 
 ## Cómo se usa

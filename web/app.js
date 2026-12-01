@@ -263,7 +263,7 @@ function go(v, opts = {}) {
   }
 }
 function showView(moveFocus = false) {
-  for (const v of ["home", "send", "receive"]) {
+  for (const v of ["home", "send", "receive", "mobile"]) {
     const el = $("#view-" + v);
     const on = v === view;
     if (el.hidden === on) {
@@ -282,6 +282,27 @@ function showView(moveFocus = false) {
     const h = $(`#view-${view} h1`);
     if (h) h.focus({ preventScroll: true });
   }
+}
+
+function renderNotesInto(headEl, cardEl, listEl, notes) {
+  const arr = notes || [];
+  setHidden(headEl, arr.length === 0);
+  setHidden(cardEl, arr.length === 0);
+  if (!arr.length) { listEl.innerHTML = ""; return; }
+  const sig = arr.map((n) => n.id).join(",");
+  if (listEl.dataset.sig === sig) return;
+  listEl.dataset.sig = sig;
+  listEl.innerHTML = arr.map((n) => `
+    <li class="note-item" data-note-id="${esc(n.id)}">
+      <div class="grow">
+        <pre>${esc(n.text)}</pre>
+        <div class="meta">${esc(n.from)} · ${ago(n.created)}</div>
+      </div>
+      <div class="acts">
+        <button type="button" class="btn btn-ghost btn-sm act-copy-note">${ic("copy")}Copiar</button>
+        <button type="button" class="x-btn act-rm-note" aria-label="Quitar nota" title="Quitar">${ic("x")}</button>
+      </div>
+    </li>`).join("");
 }
 
 function syncPlatformCopy() {
@@ -322,6 +343,7 @@ function render() {
   if (view === "home") renderHome();
   if (view === "send") renderSend();
   if (view === "receive") renderReceive();
+  if (view === "mobile") renderMobile();
   renderIncoming();
   renderSettings();
 }
@@ -337,6 +359,7 @@ function renderTop() {
   setHidden($("#navSendCount"), selLen === 0);
   if (selLen > 0) setText($("#navSendCount"), String(selLen));
   setHidden($("#navRecvDot"), !st.receiving);
+  setHidden($("#navMobileDot"), !(st.webShare && st.webShare.active));
 
   // Estado de conexión en barra superior (Código P2P sin cuentas o Tailscale opcional)
   const r = st.remote || { state: "off" };
@@ -528,6 +551,8 @@ function renderHome() {
   );
   setText($("#homeRecvBadge"), st.receiving && st.code?.code ? "Código: " + st.code.code : "Genera tu código");
 
+  renderNotesInto($("#homeNotesHead"), $("#homeNotesCard"), $("#homeNotesList"), st.notes);
+
   const list = $("#recentList");
   const items = st.transfers;
   setHidden($("#recentHead"), items.length === 0);
@@ -648,6 +673,21 @@ function renderSend() {
   const busyCalc = sel.some((i) => !i.ready);
   setHidden($("#clearFiles"), sel.length === 0);
   setText($("#sendSum"), `${plural(sel.length, "elemento", "elementos")} · ${fmtBytes(total)}${busyCalc ? "…" : ""}`);
+
+  const tt = $("#sendTextTargets");
+  if (tt) {
+    const sig = st.devices.map((d) => `${d.id}:${d.name}`).join("|");
+    if (tt.dataset.sig !== sig) {
+      tt.dataset.sig = sig;
+      if (st.devices.length) {
+        tt.innerHTML = st.devices.map((d) =>
+          `<button type="button" class="btn btn-primary btn-sm act-send-text" data-dev="${esc(d.id)}">${ic("send")}Enviar a ${esc(d.name)}</button>`
+        ).join("");
+      } else {
+        tt.innerHTML = `<span class="hint" style="margin:0">Conecta un equipo por código P2P o en el mismo Wi-Fi para enviarle texto.</span>`;
+      }
+    }
+  }
 
   const t = currentSend();
   setHidden($("#devicesPanel"), !!t);
@@ -812,6 +852,7 @@ function renderReceive() {
     setHidden($("#raSpark"), hist.length < 2);
     if (hist.length >= 2) renderSparkline($("#raSpark"), hist, "coral");
   }
+  renderNotesInto($("#rxNotesHead"), $("#rxNotesCard"), $("#rxNotesList"), st.notes);
   const rx = all.filter((t) => t !== live);
   reconcile(list, rx, (t) => t.id, makeTransferRow, updateTransferRow);
   let none = $("#rxNone");
@@ -820,6 +861,33 @@ function renderReceive() {
     none.textContent = "Todavía no has recibido nada en esta sesión.";
     list.append(none);
   } else if (rx.length && none) none.remove();
+}
+
+/* ---- celular / navegador QR ---- */
+function renderMobile() {
+  const ws = st.webShare || { active: false };
+  setHidden($("#mobOff"), !!ws.active);
+  setHidden($("#mobOn"), !ws.active);
+  if (ws.active) {
+    const qr = $("#mobQr");
+    if (qr && qr.dataset.url !== ws.url) {
+      qr.dataset.url = ws.url || "";
+      qr.innerHTML = ws.qrSvg || "";
+    }
+    setText($("#mobUrl"), ws.url || "");
+  }
+  const sel = st.selection || [];
+  setHidden($("#mobClearFiles"), sel.length === 0);
+  setHidden($("#mobFilesList"), sel.length === 0);
+  setHidden($("#mobFilesHint"), sel.length > 0);
+  reconcile($("#mobFilesList"), sel, (i) => i.id, makeFileRow, updateFileRow);
+
+  renderNotesInto($("#mobNotesHead"), $("#mobNotesCard"), $("#mobNotesList"), st.notes);
+
+  const mobRx = st.transfers.filter((t) => t.dir === "recv" && t.peer === "Celular / Navegador");
+  setHidden($("#mobRxHead"), mobRx.length === 0);
+  setHidden($("#mobRxList"), mobRx.length === 0);
+  reconcile($("#mobRxList"), mobRx, (t) => t.id, makeTransferRow, updateTransferRow);
 }
 
 /* ---- solicitud entrante ---- */
@@ -840,10 +908,13 @@ function renderIncoming() {
   names.innerHTML = lines.map((n) => `<div>${esc(n)}</div>`).join("") + (extra > 0 ? `<div class="faint">y ${extra} más…</div>` : "");
   setText($("#inDest"), baseName(st.dest));
   $("#inDest").title = st.dest;
+  setHidden($("#inTrustWrap"), !inc.canTrust);
   setHidden($("#inMore"), st.incoming.length < 2);
   setText($("#inMore"), `Hay ${st.incoming.length - 1} solicitud(es) más esperando.`);
   if (shownIncoming !== inc.id) {
     shownIncoming = inc.id;
+    const chk = $("#inTrust");
+    if (chk) chk.checked = false;
     playChime("incoming");
     $("#inYes").focus();
   }
@@ -890,6 +961,23 @@ function renderSettings() {
     $("#shareRemove").disabled = !!sh.busy;
     setText($("#shareInstall"), sh.busy ? "Un momento…" : "Activar en Compartir");
     if (sh.registered) setHidden($("#shareDev"), true);
+
+    const trusted = st.trustedPeers || [];
+    setHidden($("#trustedEmpty"), trusted.length > 0);
+    const tl = $("#trustedList");
+    setHidden(tl, trusted.length === 0);
+    const tsig = trusted.map((p) => p.fp).join(",");
+    if (tl && tl.dataset.sig !== tsig) {
+      tl.dataset.sig = tsig;
+      tl.innerHTML = trusted.map((p) => `
+        <li class="trusted-row">
+          <div class="grow">
+            <b>${esc(p.name)}</b>
+            <span class="mono">${esc((p.fp || "").slice(0, 16))}…${p.addedAt ? " · " + ago(p.addedAt) : ""}</span>
+          </div>
+          <button type="button" class="btn btn-danger btn-sm act-rm-trusted" data-fp="${esc(p.fp)}">Quitar</button>
+        </li>`).join("");
+    }
 
     const dev = st.device;
     const myOS = osLabel(st.os);
@@ -1014,6 +1102,7 @@ function bind() {
 
   $("#goSend").onclick = () => { go("send"); if (st && !st.selection.length) pick("files"); };
   $("#goRecv").onclick = () => go("receive");
+  $("#goMobile").onclick = () => go("mobile");
 
   $("#pickFiles").onclick = () => pick("files");
   $("#pickFolder").onclick = () => pick("folder");
@@ -1028,13 +1117,46 @@ function bind() {
     if (x) act("files/remove", { id: x.closest(".row").dataset.id });
   });
 
-  // Acciones delegadas para barras de conexión por Internet y copiar IP
-  document.addEventListener("click", (e) => {
+  // Acciones delegadas para barras de conexión, copiar, notas rápidas y equipos de confianza
+  document.addEventListener("click", async (e) => {
     const remBtn = e.target.closest("[data-rem]");
     if (remBtn) { act("remote", { action: remBtn.dataset.rem }); return; }
     const copyBtn = e.target.closest("[data-copy]");
     if (copyBtn) { copyText(copyBtn.dataset.copy, "Dirección copiada."); return; }
-    if (e.target.closest("[data-open-settings]")) { openSettings("setRemote"); }
+    if (e.target.closest("[data-open-settings]")) { openSettings("setRemote"); return; }
+
+    const copyNote = e.target.closest(".act-copy-note");
+    if (copyNote) {
+      const id = copyNote.closest(".note-item")?.dataset.noteId;
+      const note = (st?.notes || []).find((n) => n.id === id);
+      if (note) copyText(note.text, "Texto copiado al portapapeles.");
+      return;
+    }
+    const rmNote = e.target.closest(".act-rm-note");
+    if (rmNote) {
+      const id = rmNote.closest(".note-item")?.dataset.noteId;
+      if (id) act("text/remove", { id });
+      return;
+    }
+    const sendTextBtn = e.target.closest(".act-send-text");
+    if (sendTextBtn) {
+      const devId = sendTextBtn.dataset.dev;
+      const txt = ($("#sendTextInput")?.value || "").trim();
+      if (!txt) { toast("Escribe o pega un texto antes de enviarlo.", "info"); return; }
+      sendTextBtn.disabled = true;
+      const r = await act("text/send", { deviceId: devId, text: txt });
+      sendTextBtn.disabled = false;
+      if (r) {
+        $("#sendTextInput").value = "";
+        toast("Texto enviado correctamente.", "ok");
+      }
+      return;
+    }
+    const rmTrust = e.target.closest(".act-rm-trusted");
+    if (rmTrust) {
+      const fp = rmTrust.dataset.fp;
+      if (fp && await act("trusted/remove", { fp })) toast("Equipo quitado de confianza.", "ok");
+    }
   });
 
   $("#btnRescan").onclick = async () => {
@@ -1154,13 +1276,50 @@ function bind() {
   $("#raCancel").onclick = () => act("transfer/cancel", { id: $("#rxActive").dataset.id });
   bindTransferList($("#rxList"));
   bindTransferList($("#recentList"));
-  $("#clearRecent").onclick = () => st.transfers.filter((t) => !isBusyStatus(t.status)).forEach((t) => act("transfer/remove", { id: t.id }));
+  bindTransferList($("#mobRxList"));
+  $("#clearRecent").onclick = () => act("transfer/clear");
+  $("#clearNotesHome").onclick = () => act("text/clear");
+  $("#clearNotesRx").onclick = () => act("text/clear");
+  $("#clearNotesMob").onclick = () => act("text/clear");
+
+  // celular / navegador QR
+  $("#mobStart").onclick = async () => { if (await act("webshare", { action: "start" })) toast("Portal QR activado.", "ok"); };
+  $("#mobStop").onclick = async () => { if (await act("webshare", { action: "stop" })) toast("Portal QR apagado.", "info"); };
+  $("#mobRotate").onclick = async () => { if (await act("webshare", { action: "rotate" })) toast("Nuevo código QR generado.", "ok"); };
+  $("#mobCopyUrl").onclick = () => { if (st?.webShare?.url) copyText(st.webShare.url, "Enlace del portal QR copiado."); };
+  $("#mobPickFiles").onclick = () => pick("files");
+  $("#mobPickFolder").onclick = () => pick("folder");
+  $("#mobClearFiles").onclick = () => act("files/clear");
+  $("#mobFilesList").addEventListener("click", (e) => {
+    const x = e.target.closest(".x-btn");
+    if (x) act("files/remove", { id: x.closest(".row").dataset.id });
+  });
+  $("#mobShareText").onclick = async () => {
+    const txt = ($("#mobTextInput").value || "").trim();
+    if (!txt) { toast("Escribe o pega un texto primero.", "info"); return; }
+    if (await act("text/share", { text: txt })) {
+      $("#mobTextInput").value = "";
+      toast("Texto visible ahora en el celular.", "ok");
+    }
+  };
 
   // solicitud entrante
-  const respond = (accept) => { const id = $("#ovIncoming").dataset.id; if (id) act("incoming/respond", { id, accept }); };
+  const respond = (accept) => {
+    const id = $("#ovIncoming").dataset.id;
+    const trust = accept && !!$("#inTrust")?.checked;
+    if (id) act("incoming/respond", { id, accept, trust });
+  };
   $("#inYes").onclick = () => respond(true);
   $("#inNo").onclick = () => respond(false);
   $("#inChange").onclick = () => act("dest/pick");
+
+  // aviso si se intenta cerrar la ventana con una transferencia en curso
+  window.addEventListener("beforeunload", (e) => {
+    if (!quitRequested && st?.transfers?.some((t) => isBusyStatus(t.status))) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
 
   // ajustes: conexión por Internet
   $("#remEnable").onclick = () => act("remote", { action: "enable" });

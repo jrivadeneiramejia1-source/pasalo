@@ -27,6 +27,7 @@ try {
       <button type="button" class="seg-btn" data-nav="home" aria-current="page">Inicio</button>
       <button type="button" class="seg-btn" data-nav="send">Enviar<span class="nav-badge" id="navSendCount" hidden></span></button>
       <button type="button" class="seg-btn" data-nav="receive">Recibir<span class="nav-dot" id="navRecvDot" hidden></span></button>
+      <button type="button" class="seg-btn" data-nav="mobile">Celular QR<span class="nav-dot" id="navMobileDot" hidden></span></button>
     </nav>
 
     <div class="spacer"></div>
@@ -107,6 +108,15 @@ try {
         </button>
       </div>
 
+      <div class="mobile-strip" id="homeMobileStrip">
+        <span class="fi"><svg class="ic"><use href="icons.svg#i-wifi"/></svg></span>
+        <div class="grow">
+          <b>¿Con un iPhone, Android o PC sin Pásalo?</b>
+          <span>Abre el portal por código QR para subir fotos/videos y descargar archivos desde el navegador (mismo Wi-Fi).</span>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" id="goMobile">Abrir Celular QR</button>
+      </div>
+
       <div class="banner" id="installBanner" hidden>
         <span class="badge-ic"><svg class="ic"><use href="icons.svg#i-shield-check"/></svg></span>
         <div class="txt">
@@ -115,6 +125,14 @@ try {
         </div>
         <button type="button" class="btn btn-quiet btn-sm" id="installLater">Ahora no</button>
         <button type="button" class="btn btn-primary btn-sm" id="installNow">Instalar</button>
+      </div>
+
+      <div class="section-h" id="homeNotesHead" hidden>
+        <h3>Texto y enlaces rápidos</h3>
+        <button type="button" class="btn btn-quiet btn-sm" id="clearNotesHome">Limpiar</button>
+      </div>
+      <div class="card" id="homeNotesCard" hidden>
+        <ul class="notes-list" id="homeNotesList"></ul>
       </div>
 
       <div class="section-h" id="recentHead" hidden>
@@ -169,6 +187,12 @@ try {
               </div>
             </div>
           </div>
+
+          <details class="note-box" id="sendTextBox">
+            <summary><svg class="ic"><use href="icons.svg#i-clipboard"/></svg>Enviar texto o enlace rápido</summary>
+            <textarea id="sendTextInput" placeholder="Pega un enlace, contraseña o nota y elige a qué equipo enviarlo…"></textarea>
+            <div class="note-targets" id="sendTextTargets"></div>
+          </details>
         </div>
 
         <div class="card" id="targetCard">
@@ -343,8 +367,81 @@ try {
         </div>
       </div>
 
+      <div class="section-h" id="rxNotesHead" hidden>
+        <h3>Texto y enlaces recibidos</h3>
+        <button type="button" class="btn btn-quiet btn-sm" id="clearNotesRx">Limpiar</button>
+      </div>
+      <div class="card" id="rxNotesCard" hidden>
+        <ul class="notes-list" id="rxNotesList"></ul>
+      </div>
+
       <div class="section-h"><h3>Recibidos</h3></div>
       <ul class="list card is-recv" id="rxList"></ul>
+    </section>
+
+    <!-- ================= CELULAR / NAVEGADOR (QR) ================= -->
+    <section class="view" id="view-mobile" hidden>
+      <div class="page-head">
+        <button type="button" class="back" data-back aria-label="Volver"><svg class="ic lg"><use href="icons.svg#i-arrow-left"/></svg></button>
+        <div>
+          <h1 tabindex="-1">Celular / Navegador (QR)</h1>
+          <p>Pasa fotos, videos, archivos y texto con cualquier iPhone, Android o PC en el mismo Wi-Fi sin instalar apps.</p>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title"><span class="grow">Código QR de esta sesión</span></div>
+          <div class="qr-wrap" id="mobOff">
+            <div class="big"><svg class="ic xl"><use href="icons.svg#i-wifi"/></svg></div>
+            <h3>Portal QR apagado</h3>
+            <p class="muted">Actívalo para generar un enlace privado con código QR. Al apagarlo o cerrar Pásalo el enlace deja de funcionar.</p>
+            <button type="button" class="btn btn-primary" id="mobStart"><svg class="ic"><use href="icons.svg#i-power"/></svg>Activar portal QR</button>
+          </div>
+          <div class="qr-wrap" id="mobOn" hidden>
+            <div class="qr-frame" id="mobQr"></div>
+            <div class="qr-url mono" id="mobUrl"></div>
+            <div class="qr-btns">
+              <button type="button" class="btn btn-primary btn-sm" id="mobCopyUrl"><svg class="ic"><use href="icons.svg#i-copy"/></svg>Copiar enlace</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="mobRotate" title="Generar un enlace y QR nuevos"><svg class="ic"><use href="icons.svg#i-refresh-cw"/></svg>Nuevo QR</button>
+              <button type="button" class="btn btn-danger btn-sm" id="mobStop">Apagar</button>
+            </div>
+            <p class="hint">Escanea el QR con la cámara del celular (mismo Wi-Fi). Desde ahí podrá <b>subir archivos</b> a tu carpeta de destino o <b>descargar</b> los que elijas a la derecha.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span class="grow">Archivos para descargar desde el celular</span>
+            <button type="button" class="btn btn-quiet btn-sm" id="mobClearFiles" hidden>Quitar todo</button>
+          </div>
+          <p class="muted" id="mobFilesHint">Si quieres pasar archivos del computador al celular, elígelos aquí (si son varios, el celular podrá bajarlos juntos en <b>.zip</b>).</p>
+          <div class="line" style="margin-top:12px;flex-wrap:wrap">
+            <button type="button" class="btn btn-primary btn-sm" id="mobPickFiles"><svg class="ic"><use href="icons.svg#i-file"/></svg>Elegir archivos</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="mobPickFolder"><svg class="ic"><use href="icons.svg#i-folder"/></svg>Elegir carpeta</button>
+          </div>
+          <ul class="list scroll" id="mobFilesList" style="margin-top:12px" hidden></ul>
+
+          <div class="note-box">
+            <div style="font-weight:700;font-size:13.5px;color:var(--ink-2)">Compartir texto o enlace con el celular</div>
+            <textarea class="note-area" id="mobTextInput" placeholder="Pega un enlace o texto para que aparezca listo para copiar en el celular…"></textarea>
+            <div class="line" style="margin-top:8px">
+              <button type="button" class="btn btn-ghost btn-sm" id="mobShareText"><svg class="ic"><use href="icons.svg#i-send"/></svg>Mostrar en el celular</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-h" id="mobNotesHead" hidden>
+        <h3>Texto y enlaces compartidos</h3>
+        <button type="button" class="btn btn-quiet btn-sm" id="clearNotesMob">Limpiar</button>
+      </div>
+      <div class="card" id="mobNotesCard" hidden>
+        <ul class="notes-list" id="mobNotesList"></ul>
+      </div>
+
+      <div class="section-h" id="mobRxHead" hidden><h3>Subidos desde el celular</h3></div>
+      <ul class="list card is-recv" id="mobRxList" hidden></ul>
     </section>
   </main>
 </div>
@@ -372,6 +469,10 @@ try {
       Se guardarán en <b id="inDest"></b>
       <button type="button" id="inChange">Cambiar</button>
     </div>
+    <label class="trust-opt" id="inTrustWrap" hidden>
+      <input type="checkbox" id="inTrust">
+      <span>Confiar siempre en este equipo (aceptar automáticamente)</span>
+    </label>
     <div class="btns">
       <button type="button" class="btn btn-ghost" id="inNo">Rechazar</button>
       <button type="button" class="btn btn-coral" id="inYes"><svg class="ic"><use href="icons.svg#i-check"/></svg>Aceptar</button>
@@ -519,6 +620,12 @@ try {
         </div>
         <pre class="err-box" id="shareMsg" hidden></pre>
       </div>
+    </div>
+
+    <div class="set-sec" id="setTrustedSec">
+      <h3>Equipos de confianza</h3>
+      <p class="muted" id="trustedEmpty">Cuando aceptes un archivo puedes marcar <b>Confiar siempre</b> para aceptar automáticamente futuros envíos de ese equipo (verificado por certificado TLS).</p>
+      <ul class="trusted-list" id="trustedList" hidden></ul>
     </div>
 
     <div class="set-sec">

@@ -28,7 +28,7 @@ jobs:
       - name: Compilar para Windows y macOS
         run: |
           mkdir -p dist
-          VER="2.4.0"
+          VER="2.5.0"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
           fi
@@ -75,26 +75,21 @@ jobs:
             gh release upload "${TAG}" "${ASSETS[@]}" --clobber
           else
             gh release create "${TAG}" "${ASSETS[@]}" \
-              --title "Pásalo ${TAG} — Soporte para Mac (Apple Silicon e Intel) + Windows" \
+              --title "Pásalo ${TAG} — Celular/Navegador por QR, Equipos de confianza, Texto rápido e Historial" \
               --notes-file - <<'NOTES'
           ## Descargar Pásalo
 
           - **Windows (64 bits):** descarga **`Pasalo.exe`** y ábrelo directamente (si ya tenías una versión anterior instalada, se actualiza sola al abrir el nuevo `.exe`).
-          - **Mac Apple Silicon (M1 / M2 / M3 / M4):** descarga **`Pasalo-macos-apple-silicon.zip`**, descomprime y arrastra **`Pasalo.app`** a *Aplicaciones* (o ábrelo directo).
+          - **Mac Apple Silicon (M1 / M2 / M3 / M4):** descarga **`Pasalo-macos-apple-silicon.zip`**, descomprime y arrastra **`Pasalo.app`** a *Aplicaciones*.
           - **Mac Intel:** descarga **`Pasalo-macos-intel.zip`**, descomprime y arrastra **`Pasalo.app`** a *Aplicaciones*.
 
-          ### Primera apertura en Mac
-          Como la app aún no tiene firma de pago de Apple Developer, la primera vez macOS mostrará un aviso de seguridad:
-          - **macOS Sequoia (15+):** abre `Pasalo.app`, pulsa *Aceptar* en el aviso y luego ve a **Ajustes del Sistema → Privacidad y seguridad** → baja y pulsa **Abrir igualmente**.
-          - **macOS Sonoma / Ventura:** haz **clic derecho en `Pasalo.app` → Abrir → Abrir**.
-          - *(Solo se hace una vez; después abre normalmente con doble clic).*
+          ### Novedades en v2.5.0
+          - **Modo «Celular / Navegador (QR)» bidireccional:** pasa fotos, videos en calidad original, archivos (o un `.zip` al vuelo) y texto con cualquier **iPhone, Android o PC sin Pásalo instalado** en el mismo Wi-Fi escaneando un código QR privado de sesión.
+          - **Equipos de confianza (auto-aceptar por certificado TLS):** al recibir de un equipo conocido puedes marcar *«Confiar siempre en este equipo»* para aceptar sus futuros envíos automáticamente (verificado criptográficamente por mTLS) y gestionarlos desde *Ajustes*.
+          - **Texto y enlaces rápidos:** envía contraseñas, links o notas al instante entre computadores (Wi-Fi local, Código P2P o Tailscale) y hacia/desde el celular por QR con copia en un clic.
+          - **Historial persistente + fechas originales + protección al cerrar:** guarda tu actividad reciente entre reinicios (`history.json`), conserva las fechas originales (`mtime`) incluso en subidas desde el celular y avisa antes de cerrar si hay un envío en curso.
 
-          ### Novedades en v2.4.0
-          - **Compatibilidad total Windows ↔ Mac y Mac ↔ Mac:** red local automática, **Código P2P sin cuentas (`482-sol-mar`)** entre distintos Wi-Fi/ciudades, **Mis equipos (Tailscale embebido)** y transferencias **>2 TB** con pausa/reanudación y verificación SHA-256.
-          - **Experiencia adaptada a macOS:**
-            - Abre automáticamente la interfaz en ventana de app (Chrome/Edge/Brave) o en Safari.
-            - **Pegar desde Finder (`⌘C` → `⌘V`):** soporta múltiples archivos y carpetas completas (hasta +2 TB sin copiar nada) directamente desde el portapapeles de macOS.
-            - **Integración macOS:** mostrar archivos recibidos en **Finder**, carpeta rápida `Movies`, prevención de suspensión durante envíos largos (`caffeinate`) y botón **Cerrar Pásalo** en *Ajustes*.
-            - Muestra el sistema operativo (**Mac** / **Windows**) de cada equipo descubierto en la lista.
+          ### Primera apertura en Mac
+          Como la app no lleva firma de pago de Apple Developer, la primera vez en macOS Sequoia (15+) abre `Pasalo.app`, acepta el aviso y pulsa **Abrir igualmente** en *Ajustes del Sistema → Privacidad y seguridad* (en versiones anteriores: clic derecho en `Pasalo.app` → **Abrir**). Solo se hace una vez.
           NOTES
           fi

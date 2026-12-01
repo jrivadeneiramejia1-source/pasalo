@@ -44,6 +44,7 @@ type App struct {
 	manual    map[string]bool // direcciones escritas a mano (se siguen consultando)
 	incoming         []*Incoming
 	transfers        []*Transfer
+	notes            []QuickNote
 	sessions         map[string]*recvSession
 	canceledSessions map[string]time.Time
 	reservedDirs     map[string]bool
@@ -54,11 +55,12 @@ type App struct {
 	subMu sync.Mutex
 	subs  map[chan struct{}]struct{}
 
-	nudge  chan struct{}
-	disc   *Discovery
-	remote *remoteManager
-	p2p    *codeManager
-	win    Window
+	nudge    chan struct{}
+	disc     *Discovery
+	remote   *remoteManager
+	p2p      *codeManager
+	webShare *webShareManager
+	win      Window
 
 	integration Integration
 
@@ -124,6 +126,8 @@ type Incoming struct {
 	Count    int       `json:"count"`
 	Total    int64     `json:"total"`
 	Names    []string  `json:"names"`
+	FP       string    `json:"-"`
+	CanTrust bool      `json:"canTrust,omitempty"`
 	Created  time.Time `json:"-"`
 	decision chan bool
 }
@@ -191,12 +195,15 @@ type State struct {
 	AskConfirm   bool            `json:"askConfirm"`
 	MaxSpeedMBps int             `json:"maxSpeedMBps"`
 	MuteSound    bool            `json:"muteSound"`
+	TrustedPeers []TrustedPeer   `json:"trustedPeers"`
 	Devices      []*Device       `json:"devices"`
 	Incoming     []*Incoming     `json:"incoming"`
 	Transfers    []TransferView  `json:"transfers"`
+	Notes        []QuickNote     `json:"notes"`
 	Integration  IntegrationView `json:"integration"`
 	Remote       RemoteView      `json:"remote"`
 	Code         CodeView        `json:"code"`
+	WebShare     WebShareView    `json:"webShare"`
 	OpenSeq      int             `json:"openSeq"`
 	OpenMode     string          `json:"openMode"`
 	DiscoveryOK  bool            `json:"discoveryOk"`
@@ -223,6 +230,7 @@ func newApp(dataDir string) *App {
 		cfg:              loadConfig(dataDir),
 		devices:          map[string]*Device{},
 		manual:           map[string]bool{},
+		transfers:        loadHistory(dataDir),
 		sessions:         map[string]*recvSession{},
 		canceledSessions: map[string]time.Time{},
 		reservedDirs:     map[string]bool{},
@@ -235,6 +243,7 @@ func newApp(dataDir string) *App {
 	}
 	a.remote = newRemoteManager(a)
 	a.p2p = newCodeManager(a)
+	a.webShare = newWebShareManager(a)
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		log.Printf("no pude crear %s: %v", dataDir, err)
 	}
@@ -356,6 +365,7 @@ func (a *App) snapshot() State {
 	opts, ips, destFree := a.slowInfo(destDir)
 	remoteView := a.remote.snapshot()
 	codeView := a.p2p.snapshot()
+	webShareView := a.webShare.snapshot(ips)
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -380,15 +390,20 @@ func (a *App) snapshot() State {
 			IPs:  ips,
 			Port: a.peerPort,
 		},
-		Selection:   make([]*FileItem, 0, len(a.selection)),
-		Devices:     []*Device{},
-		Incoming:    []*Incoming{},
-		Transfers:   []TransferView{},
-		Integration: a.integration.view(),
-		Remote:      remoteView,
-		Code:        codeView,
+		Selection:    make([]*FileItem, 0, len(a.selection)),
+		TrustedPeers: make([]TrustedPeer, 0, len(a.cfg.TrustedPeers)),
+		Devices:      []*Device{},
+		Incoming:     []*Incoming{},
+		Transfers:    []TransferView{},
+		Notes:        make([]QuickNote, 0, len(a.notes)),
+		Integration:  a.integration.view(),
+		Remote:       remoteView,
+		Code:         codeView,
+		WebShare:     webShareView,
 	}
 	st.DestOptions = opts
+	st.TrustedPeers = append(st.TrustedPeers, a.cfg.TrustedPeers...)
+	st.Notes = append(st.Notes, a.notes...)
 	for _, it := range a.selection {
 		st.Selection = append(st.Selection, it.clone())
 	}
@@ -778,11 +793,20 @@ func (a *App) setStatus(t *Transfer, status, errMsg string) {
 	a.mu.Lock()
 	t.Status = status
 	t.Err = errMsg
+	persist := false
 	if !isRunningStatus(status) {
 		t.Ended = time.Now()
+		persist = status != "paused"
+	}
+	var snap []*Transfer
+	if persist {
+		snap = append([]*Transfer(nil), a.transfers...)
 	}
 	a.updateSleepLocked()
 	a.mu.Unlock()
+	if persist {
+		saveHistory(a.dataDir, snap)
+	}
 	a.touch()
 }
 
@@ -796,8 +820,91 @@ func (a *App) removeTransfer(id string) {
 		out = append(out, t)
 	}
 	a.transfers = out
+	snap := append([]*Transfer(nil), a.transfers...)
 	a.updateSleepLocked()
 	a.mu.Unlock()
+	saveHistory(a.dataDir, snap)
+	a.touch()
+}
+
+func (a *App) clearFinishedTransfers() {
+	a.mu.Lock()
+	out := a.transfers[:0]
+	for _, t := range a.transfers {
+		if isRunningStatus(t.Status) || t.Status == "paused" {
+			out = append(out, t)
+		}
+	}
+	a.transfers = out
+	snap := append([]*Transfer(nil), a.transfers...)
+	a.updateSleepLocked()
+	a.mu.Unlock()
+	saveHistory(a.dataDir, snap)
+	a.touch()
+}
+
+func (a *App) isTrustedPeer(fp string) bool {
+	fp = strings.ToLower(strings.TrimSpace(fp))
+	if fp == "" {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, tp := range a.cfg.TrustedPeers {
+		if strings.EqualFold(tp.FP, fp) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) addTrustedPeer(fp, name string) {
+	fp = strings.ToLower(strings.TrimSpace(fp))
+	if fp == "" {
+		return
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "Equipo de confianza"
+	}
+	a.mu.Lock()
+	updated := false
+	for i := range a.cfg.TrustedPeers {
+		if strings.EqualFold(a.cfg.TrustedPeers[i].FP, fp) {
+			a.cfg.TrustedPeers[i].Name = name
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		a.cfg.TrustedPeers = append(a.cfg.TrustedPeers, TrustedPeer{
+			FP:      fp,
+			Name:    name,
+			AddedAt: time.Now().UnixMilli(),
+		})
+	}
+	cfg := a.cfg
+	a.mu.Unlock()
+	_ = saveConfig(a.dataDir, cfg)
+	a.touch()
+}
+
+func (a *App) removeTrustedPeer(fp string) {
+	fp = strings.ToLower(strings.TrimSpace(fp))
+	if fp == "" {
+		return
+	}
+	a.mu.Lock()
+	out := a.cfg.TrustedPeers[:0]
+	for _, tp := range a.cfg.TrustedPeers {
+		if !strings.EqualFold(tp.FP, fp) {
+			out = append(out, tp)
+		}
+	}
+	a.cfg.TrustedPeers = out
+	cfg := a.cfg
+	a.mu.Unlock()
+	_ = saveConfig(a.dataDir, cfg)
 	a.touch()
 }
 

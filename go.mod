@@ -9,6 +9,7 @@ require (
 	github.com/ncruces/zenity v0.10.15
 	github.com/pion/datachannel v1.6.4
 	github.com/pion/webrtc/v4 v4.2.29
+	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	golang.org/x/sys v0.50.0
 	tailscale.com v1.106.1
 )

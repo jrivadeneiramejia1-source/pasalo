@@ -18,7 +18,7 @@ import (
 )
 
 // version se reemplaza al compilar (-ldflags "-X main.version=...").
-var version = "2.4.0"
+var version = "2.5.0"
 
 const defaultUIPort = 47611
 
@@ -103,6 +103,7 @@ func main() {
 	app := newApp(dataDir)
 	defer func() {
 		setKeepAwake(false)
+		app.webShare.stop()
 		app.p2p.stop()
 		app.remote.stop()
 		finishPendingUninstallCleanup()

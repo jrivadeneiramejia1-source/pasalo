@@ -99,13 +99,20 @@ func (u *UIServer) serve(ln net.Listener) {
 	api("POST /api/transfer/resume", u.resumeTransfer)
 	api("POST /api/transfer/cancel", u.cancelTransfer)
 	api("POST /api/transfer/remove", u.removeTransfer)
+	api("POST /api/transfer/clear", func(w http.ResponseWriter, r *http.Request) { u.app.clearFinishedTransfers(); ok(w) })
 	api("POST /api/reveal", u.reveal)
 	api("POST /api/open-data", func(w http.ResponseWriter, r *http.Request) { openFolder(u.app.dataDir); ok(w) })
 	api("POST /api/settings", u.settings)
+	api("POST /api/trusted/remove", u.removeTrusted)
 	api("POST /api/integration", u.integration)
 	api("POST /api/remote", u.remoteAction)
 	api("POST /api/code/connect", u.codeConnect)
 	api("POST /api/code/rotate", u.codeRotate)
+	api("POST /api/webshare", u.webShareAction)
+	api("POST /api/text/send", u.sendText)
+	api("POST /api/text/share", u.shareText)
+	api("POST /api/text/remove", u.removeText)
+	api("POST /api/text/clear", func(w http.ResponseWriter, r *http.Request) { u.app.clearNotes(); ok(w) })
 	api("POST /api/quit", func(w http.ResponseWriter, r *http.Request) {
 		ok(w)
 		u.requestQuit()
@@ -513,6 +520,7 @@ func (u *UIServer) respond(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ID     string `json:"id"`
 		Accept bool   `json:"accept"`
+		Trust  bool   `json:"trust"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -528,6 +536,9 @@ func (u *UIServer) respond(w http.ResponseWriter, r *http.Request) {
 	if target == nil {
 		fail(w, 404, "Esa solicitud ya no existe")
 		return
+	}
+	if in.Accept && in.Trust && target.FP != "" {
+		u.app.addTrustedPeer(target.FP, target.From)
 	}
 	select {
 	case target.decision <- in.Accept:
@@ -735,3 +746,85 @@ func (u *UIServer) codeRotate(w http.ResponseWriter, r *http.Request) {
 	code := u.app.p2p.startReceive(true)
 	writeJSON(w, 200, map[string]any{"ok": true, "code": code})
 }
+
+func (u *UIServer) removeTrusted(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		FP string `json:"fp"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	u.app.removeTrustedPeer(in.FP)
+	ok(w)
+}
+
+func (u *UIServer) webShareAction(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Action string `json:"action"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	switch in.Action {
+	case "start":
+		if err := u.app.webShare.start(); err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+	case "stop":
+		u.app.webShare.stop()
+	case "rotate":
+		if err := u.app.webShare.rotate(); err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+	default:
+		fail(w, 400, "acción no válida")
+		return
+	}
+	ok(w)
+}
+
+func (u *UIServer) sendText(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		DeviceID string `json:"deviceId"`
+		Text     string `json:"text"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if err := u.app.sendTextToDevice(in.DeviceID, in.Text); err != nil {
+		fail(w, 400, capitalize(err.Error()))
+		return
+	}
+	ok(w)
+}
+
+func (u *UIServer) shareText(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Text string `json:"text"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	u.app.mu.Lock()
+	name := u.app.cfg.DeviceName
+	u.app.mu.Unlock()
+	if _, err := u.app.addNote(name, in.Text, "mobile"); err != nil {
+		fail(w, 400, capitalize(err.Error()))
+		return
+	}
+	ok(w)
+}
+
+func (u *UIServer) removeText(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ID string `json:"id"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	u.app.removeNote(in.ID)
+	ok(w)
+}
+

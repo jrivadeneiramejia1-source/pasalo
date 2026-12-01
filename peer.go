@@ -152,15 +152,25 @@ func (s *recvSession) bump() { s.last.Store(time.Now().UnixNano()) }
 func (a *App) peerTLSConfig() *tls.Config {
 	return &tls.Config{
 		Certificates: []tls.Certificate{a.cert},
+		ClientAuth:   tls.RequestClientCert,
 		MinVersion:   tls.VersionTLS12,
 		NextProtos:   []string{"http/1.1"},
 	}
+}
+
+func peerCertFingerprint(r *http.Request) string {
+	if r == nil || r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(r.TLS.PeerCertificates[0].Raw)
+	return hex.EncodeToString(sum[:])
 }
 
 func (a *App) peerHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/info", a.handleInfo)
 	mux.HandleFunc("POST /v1/offer", a.handleOffer)
+	mux.HandleFunc("POST /v1/text", a.handleText)
 	mux.HandleFunc("PUT /v1/upload/{sid}/{idx}", a.handleUpload)
 	mux.HandleFunc("PUT /v1/chunk/{sid}/{idx}/{cidx}", a.handleChunk)
 	mux.HandleFunc("POST /v1/file-done/{sid}/{idx}", a.handleFileDone)
@@ -265,7 +275,9 @@ func (a *App) handleOffer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	needConfirm := ask && !(prev != nil && prev.Approved && req.From.ID != "")
+	peerFP := peerCertFingerprint(r)
+	trusted := peerFP != "" && a.isTrustedPeer(peerFP)
+	needConfirm := ask && !trusted && !(prev != nil && prev.Approved && req.From.ID != "")
 	if needConfirm {
 		a.mu.Lock()
 		crowded := len(a.incoming) >= 5
@@ -277,6 +289,7 @@ func (a *App) handleOffer(w http.ResponseWriter, r *http.Request) {
 		in := &Incoming{
 			ID: randomID(6), From: peerName, Addr: host,
 			Count: len(req.Files), Total: total, Names: names,
+			FP: peerFP, CanTrust: peerFP != "",
 			Created: time.Now(), decision: make(chan bool, 1),
 		}
 		a.mu.Lock()
@@ -893,13 +906,22 @@ func newPeerClient(verify func(fp string) error) *http.Client {
 	return newPeerClientWithDialer(verify, nil)
 }
 
+func withClientCert(cl *http.Client, cert tls.Certificate) *http.Client {
+	if len(cert.Certificate) > 0 {
+		if tr, ok := cl.Transport.(*http.Transport); ok && tr.TLSClientConfig != nil {
+			tr.TLSClientConfig.Certificates = []tls.Certificate{cert}
+		}
+	}
+	return cl
+}
+
 func (a *App) peerClient(expectedFP string) *http.Client {
-	return newPeerClient(func(fp string) error {
+	return withClientCert(newPeerClient(func(fp string) error {
 		if expectedFP != "" && fp != expectedFP {
 			return errors.New("la huella del equipo no coincide")
 		}
 		return nil
-	})
+	}), a.cert)
 }
 
 func (a *App) peerClientFor(dev Device) *http.Client {
@@ -910,12 +932,12 @@ func (a *App) peerClientFor(dev Device) *http.Client {
 		return nil
 	}
 	if dev.P2PCode != "" && a.p2p != nil {
-		return newPeerClientWithDialer(verify, a.p2p.dialContextFor(dev.P2PCode))
+		return withClientCert(newPeerClientWithDialer(verify, a.p2p.dialContextFor(dev.P2PCode)), a.cert)
 	}
 	if a.remote != nil && a.remote.connected() && (dev.Remote || isTailscaleHost(dev.Addr)) {
-		return newPeerClientWithDialer(verify, a.remote.dialContext)
+		return withClientCert(newPeerClientWithDialer(verify, a.remote.dialContext), a.cert)
 	}
-	return newPeerClientWithDialer(verify, nil)
+	return withClientCert(newPeerClientWithDialer(verify, nil), a.cert)
 }
 
 type sendFile struct {

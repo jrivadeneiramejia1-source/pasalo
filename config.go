@@ -9,15 +9,23 @@ import (
 	"strings"
 )
 
-// Config se guarda en la carpeta de datos del usuario (%AppData%\Pasalo).
+// TrustedPeer representa un equipo de confianza identificado por su huella TLS SHA-256.
+type TrustedPeer struct {
+	FP      string `json:"fp"`
+	Name    string `json:"name"`
+	AddedAt int64  `json:"addedAt"`
+}
+
+// Config se guarda en la carpeta de datos del usuario (%AppData%\Pasalo o Application Support/Pasalo).
 type Config struct {
-	DeviceID      string `json:"deviceId"`
-	DeviceName    string `json:"deviceName"`
-	DestDir       string `json:"destDir"`
-	AskConfirm    bool   `json:"askConfirm"`
-	RemoteEnabled bool   `json:"remoteEnabled,omitempty"`
-	MaxSpeedMBps  int    `json:"maxSpeedMBps,omitempty"`
-	MuteSound     bool   `json:"muteSound,omitempty"`
+	DeviceID      string        `json:"deviceId"`
+	DeviceName    string        `json:"deviceName"`
+	DestDir       string        `json:"destDir"`
+	AskConfirm    bool          `json:"askConfirm"`
+	RemoteEnabled bool          `json:"remoteEnabled,omitempty"`
+	MaxSpeedMBps  int           `json:"maxSpeedMBps,omitempty"`
+	MuteSound     bool          `json:"muteSound,omitempty"`
+	TrustedPeers  []TrustedPeer `json:"trustedPeers,omitempty"`
 }
 
 func randomID(n int) string {
