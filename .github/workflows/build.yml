@@ -28,7 +28,7 @@ jobs:
       - name: Compilar para Windows y macOS
         run: |
           mkdir -p dist
-          VER="2.5.0"
+          VER="2.5.1"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
           fi
@@ -75,21 +75,18 @@ jobs:
             gh release upload "${TAG}" "${ASSETS[@]}" --clobber
           else
             gh release create "${TAG}" "${ASSETS[@]}" \
-              --title "Pásalo ${TAG} — Celular/Navegador por QR, Equipos de confianza, Texto rápido e Historial" \
+              --title "Pásalo ${TAG} — Corrección de red/IP en Celular QR, selector de adaptador y diagnóstico Wi-Fi/Firewall" \
               --notes-file - <<'NOTES'
           ## Descargar Pásalo
 
-          - **Windows (64 bits):** descarga **`Pasalo.exe`** y ábrelo directamente (si ya tenías una versión anterior instalada, se actualiza sola al abrir el nuevo `.exe`).
-          - **Mac Apple Silicon (M1 / M2 / M3 / M4):** descarga **`Pasalo-macos-apple-silicon.zip`**, descomprime y arrastra **`Pasalo.app`** a *Aplicaciones*.
-          - **Mac Intel:** descarga **`Pasalo-macos-intel.zip`**, descomprime y arrastra **`Pasalo.app`** a *Aplicaciones*.
+          - **Windows (64 bits):** descarga **`Pasalo.exe`** y ábrelo directamente (se auto-actualiza al instante).
+          - **Mac Apple Silicon (M1 / M2 / M3 / M4):** descarga **`Pasalo-macos-apple-silicon.zip`** (`Pasalo.app`).
+          - **Mac Intel:** descarga **`Pasalo-macos-intel.zip`** (`Pasalo.app`).
 
-          ### Novedades en v2.5.0
-          - **Modo «Celular / Navegador (QR)» bidireccional:** pasa fotos, videos en calidad original, archivos (o un `.zip` al vuelo) y texto con cualquier **iPhone, Android o PC sin Pásalo instalado** en el mismo Wi-Fi escaneando un código QR privado de sesión.
-          - **Equipos de confianza (auto-aceptar por certificado TLS):** al recibir de un equipo conocido puedes marcar *«Confiar siempre en este equipo»* para aceptar sus futuros envíos automáticamente (verificado criptográficamente por mTLS) y gestionarlos desde *Ajustes*.
-          - **Texto y enlaces rápidos:** envía contraseñas, links o notas al instante entre computadores (Wi-Fi local, Código P2P o Tailscale) y hacia/desde el celular por QR con copia en un clic.
-          - **Historial persistente + fechas originales + protección al cerrar:** guarda tu actividad reciente entre reinicios (`history.json`), conserva las fechas originales (`mtime`) incluso en subidas desde el celular y avisa antes de cerrar si hay un envío en curso.
-
-          ### Primera apertura en Mac
-          Como la app no lleva firma de pago de Apple Developer, la primera vez en macOS Sequoia (15+) abre `Pasalo.app`, acepta el aviso y pulsa **Abrir igualmente** en *Ajustes del Sistema → Privacidad y seguridad* (en versiones anteriores: clic derecho en `Pasalo.app` → **Abrir**). Solo se hace una vez.
+          ### Correcciones y mejoras en v2.5.1
+          - **Detección exacta de la IP Wi-Fi activa (`defaultOutboundIP`):** consulta la tabla de rutas del sistema para elegir siempre la IP real de tu Wi-Fi/LAN en lugar de adaptadores virtuales (VirtualBox `192.168.56.x`, macOS `bridge100` `192.168.64.x`, WSL/Docker, Tailscale/VPN).
+          - **Selector de red/IP en Celular QR:** si tu equipo tiene varias interfaces (Wi-Fi, Ethernet, Tailscale), puedes tocar otra dirección y el código QR se regenera al instante.
+          - **Soporte de barra final (`/s/<token>/`) y enlace explícito IPv4 (`0.0.0.0`):** evita el error 404 en escáneres QR que añaden `/` al final y mejora compatibilidad de subida en navegadores móviles.
+          - **Indicador «Celular conectado» + botones de diagnóstico:** muestra en vivo cuando el celular abre el portal, añade botón **Probar aquí** y accesos directos a **Ajustes de Wi-Fi (Red privada)** y **Firewall**.
           NOTES
           fi

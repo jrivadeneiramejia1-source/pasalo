@@ -288,7 +288,7 @@ function renderNotesInto(headEl, cardEl, listEl, notes) {
   const arr = notes || [];
   setHidden(headEl, arr.length === 0);
   setHidden(cardEl, arr.length === 0);
-  if (!arr.length) { listEl.innerHTML = ""; return; }
+  if (!arr.length) { listEl.dataset.sig = ""; listEl.innerHTML = ""; return; }
   const sig = arr.map((n) => n.id).join(",");
   if (listEl.dataset.sig === sig) return;
   listEl.dataset.sig = sig;
@@ -868,13 +868,32 @@ function renderMobile() {
   const ws = st.webShare || { active: false };
   setHidden($("#mobOff"), !!ws.active);
   setHidden($("#mobOn"), !ws.active);
+  const qr = $("#mobQr");
   if (ws.active) {
-    const qr = $("#mobQr");
     if (qr && qr.dataset.url !== ws.url) {
       qr.dataset.url = ws.url || "";
       qr.innerHTML = ws.qrSvg || "";
     }
     setText($("#mobUrl"), ws.url || "");
+    const connected = (ws.hits || 0) > 0;
+    setHidden($("#mobConnectedBadge"), !connected);
+    if (connected) {
+      setText($("#mobConnectedTxt"), ws.lastClient ? `Celular conectado (${ws.lastClient})` : "Celular conectado");
+    }
+    const eps = ws.endpoints || [];
+    const epWrap = $("#mobEndpoints");
+    setHidden(epWrap, eps.length < 2);
+    if (epWrap && eps.length >= 2) {
+      const sig = eps.map((e) => `${e.ip}:${e.selected ? 1 : 0}`).join("|");
+      if (epWrap.dataset.sig !== sig) {
+        epWrap.dataset.sig = sig;
+        epWrap.innerHTML = eps.map((e) =>
+          `<button type="button" class="chip-ip${e.selected ? " remote" : ""} act-mob-ip" data-ip="${esc(e.ip)}" title="Usar esta red para el QR">${esc(e.label)} · <span class="mono">${esc(e.ip)}</span></button>`
+        ).join("");
+      }
+    }
+  } else if (qr) {
+    qr.dataset.url = "";
   }
   const sel = st.selection || [];
   setHidden($("#mobClearFiles"), sel.length === 0);
@@ -1287,6 +1306,13 @@ function bind() {
   $("#mobStop").onclick = async () => { if (await act("webshare", { action: "stop" })) toast("Portal QR apagado.", "info"); };
   $("#mobRotate").onclick = async () => { if (await act("webshare", { action: "rotate" })) toast("Nuevo código QR generado.", "ok"); };
   $("#mobCopyUrl").onclick = () => { if (st?.webShare?.url) copyText(st.webShare.url, "Enlace del portal QR copiado."); };
+  $("#mobTestSelf").onclick = () => act("webshare", { action: "open-self" });
+  $("#mobOpenWifi").onclick = () => act("webshare", { action: "open-wifi" });
+  $("#mobOpenFirewall").onclick = () => act("webshare", { action: "open-firewall" });
+  $("#mobEndpoints").addEventListener("click", (e) => {
+    const b = e.target.closest(".act-mob-ip");
+    if (b && b.dataset.ip) act("webshare", { action: "select", ip: b.dataset.ip });
+  });
   $("#mobPickFiles").onclick = () => pick("files");
   $("#mobPickFolder").onclick = () => pick("folder");
   $("#mobClearFiles").onclick = () => act("files/clear");

@@ -158,3 +158,12 @@ func terminateProcessByPID(pid int) {
 	defer windows.CloseHandle(h)
 	_ = windows.TerminateProcess(h, 0)
 }
+
+func openNetworkSettings() {
+	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", "ms-settings:network-wifi").Start()
+}
+
+func openFirewallSettings() {
+	_ = exec.Command("control.exe", "/name", "Microsoft.WindowsFirewall", "/page", "pageAllowApps").Start()
+}
+

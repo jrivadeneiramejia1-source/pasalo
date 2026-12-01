@@ -38,9 +38,13 @@ func TestWebShareQRDownloadZipUploadAndText(t *testing.T) {
 	if err := a.webShare.start(); err != nil {
 		t.Fatalf("webShare.start: %v", err)
 	}
-	view := a.webShare.snapshot([]string{"127.0.0.1"})
-	if !view.Active || view.URL == "" || !strings.HasPrefix(view.QRSvg, "<svg ") {
-		t.Fatalf("vista webShare inesperada: active=%v url=%q svgLen=%d", view.Active, view.URL, len(view.QRSvg))
+	infos := []localIPInfo{
+		{IP: "127.0.0.1", Name: "Wi-Fi", Rank: 0},
+		{IP: "192.168.56.1", Name: "VirtualBox", Rank: 4},
+	}
+	view := a.webShare.snapshot(infos, "")
+	if !view.Active || view.URL == "" || !strings.HasPrefix(view.QRSvg, "<svg ") || len(view.Endpoints) != 2 {
+		t.Fatalf("vista webShare inesperada: active=%v url=%q eps=%d svgLen=%d", view.Active, view.URL, len(view.Endpoints), len(view.QRSvg))
 	}
 
 	// Token inválido debe ser rechazado con 403
@@ -54,15 +58,36 @@ func TestWebShareQRDownloadZipUploadAndText(t *testing.T) {
 		t.Fatalf("token inválido = %d, esperaba 403", resp.StatusCode)
 	}
 
-	// Página HTML del portal móvil
-	resp, err = http.Get(view.URL)
-	if err != nil {
-		t.Fatal(err)
+	// Página HTML del portal móvil (sin barra y con barra final "/")
+	for _, u := range []string{view.URL, view.URL + "/"} {
+		resp, err = http.Get(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pageBytes, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || !strings.Contains(string(pageBytes), "PC-QR") {
+			t.Fatalf("página móvil (%s) = %d, no contiene nombre del equipo", u, resp.StatusCode)
+		}
 	}
-	pageBytes, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != 200 || !strings.Contains(string(pageBytes), "PC-QR") {
-		t.Fatalf("página móvil = %d, no contiene nombre del equipo", resp.StatusCode)
+
+	// Cambiar IP seleccionada actualiza URL y endpoint seleccionado
+	a.webShare.selectIP("192.168.56.1")
+	v2 := a.webShare.snapshot(infos, "")
+	if !strings.Contains(v2.URL, "192.168.56.1") || !v2.Endpoints[1].Selected {
+		t.Fatalf("selectIP no actualizó endpoint principal: %+v", v2.Endpoints)
+	}
+	a.webShare.selectIP("127.0.0.1")
+
+	// ipRank debe relegar VirtualBox/macOS bridge/Tailscale detrás de Wi-Fi doméstico
+	if ipRank(net.ParseIP("192.168.1.20").To4(), "Wi-Fi") >= ipRank(net.ParseIP("192.168.56.1").To4(), "Ethernet 2") {
+		t.Fatalf("esperaba que Wi-Fi 192.168.1.20 tenga mejor prioridad que VirtualBox 192.168.56.1")
+	}
+	if ipRank(net.ParseIP("192.168.1.20").To4(), "en0") >= ipRank(net.ParseIP("192.168.64.1").To4(), "bridge100") {
+		t.Fatalf("esperaba que en0 tenga mejor prioridad que bridge100")
+	}
+	if ipRank(net.ParseIP("192.168.1.20").To4(), "en0") >= ipRank(net.ParseIP("100.88.1.2").To4(), "utun4") {
+		t.Fatalf("esperaba que en0 tenga mejor prioridad que CGNAT/Tailscale")
 	}
 
 	// Estado JSON con los 2 archivos expandidos

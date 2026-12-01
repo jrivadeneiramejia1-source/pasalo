@@ -761,6 +761,7 @@ func (u *UIServer) removeTrusted(w http.ResponseWriter, r *http.Request) {
 func (u *UIServer) webShareAction(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Action string `json:"action"`
+		IP     string `json:"ip"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -778,6 +779,17 @@ func (u *UIServer) webShareAction(w http.ResponseWriter, r *http.Request) {
 			fail(w, 500, err.Error())
 			return
 		}
+	case "select":
+		u.app.webShare.selectIP(in.IP)
+	case "open-self":
+		snap := u.app.snapshot()
+		if snap.WebShare.URL != "" {
+			openBrowserURL(snap.WebShare.URL)
+		}
+	case "open-wifi":
+		openNetworkSettings()
+	case "open-firewall":
+		openFirewallSettings()
 	default:
 		fail(w, 400, "acción no válida")
 		return

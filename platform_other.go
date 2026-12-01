@@ -26,8 +26,10 @@ func detectIntegration() IntegrationView { return IntegrationView{} }
 func doInstall() error                   { return nil }
 func doUninstall() error                 { return nil }
 func allowForeground(pid int)            {}
-func terminateProcessByPID(pid int)      {}
-func finishPendingUninstallCleanup()     {}
+func terminateProcessByPID(pid int)  {}
+func finishPendingUninstallCleanup() {}
+func openNetworkSettings()           {}
+func openFirewallSettings()          {}
 
 // runNativeWindow: fuera de Windows no hay ventana propia (solo desarrollo y pruebas).
 func runNativeWindow(a *App, url string, quit <-chan struct{}) bool { return false }

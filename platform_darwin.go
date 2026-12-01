@@ -43,6 +43,14 @@ func terminateProcessByPID(pid int) {
 	_ = syscall.Kill(pid, syscall.SIGTERM)
 }
 
+func openNetworkSettings() {
+	_ = exec.Command("open", "x-apple.systempreferences:com.apple.Network-Settings.extension").Start()
+}
+
+func openFirewallSettings() {
+	_ = exec.Command("open", "x-apple.systempreferences:com.apple.preference.security?Firewall").Start()
+}
+
 type macBrowser struct {
 	appName string
 	binPath string

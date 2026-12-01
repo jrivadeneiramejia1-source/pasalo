@@ -68,6 +68,7 @@ type App struct {
 	cacheAt       time.Time
 	cacheDest     []FolderOption
 	cacheIPs      []string
+	cacheIPInfos  []localIPInfo
 	cacheDestFree uint64
 	cacheFreeDir  string
 
@@ -286,14 +287,48 @@ func (a *App) subscriberCount() int {
 
 // ---------------------------------------------------------------- instantánea
 
+type localIPInfo struct {
+	IP   string
+	Name string
+	Rank int
+}
+
+// defaultOutboundIP consulta la tabla de rutas del sistema (sin enviar paquetes)
+// para identificar la IP local que realmente sale al router/Wi-Fi activo.
+func defaultOutboundIP() string {
+	conn, err := net.DialTimeout("udp4", "1.1.1.1:80", 300*time.Millisecond)
+	if err != nil {
+		return ""
+	}
+	defer conn.Close()
+	if ua, ok := conn.LocalAddr().(*net.UDPAddr); ok && ua.IP != nil {
+		if ip4 := ua.IP.To4(); ip4 != nil {
+			return ip4.String()
+		}
+	}
+	return ""
+}
+
 // ipRank ordena las direcciones: primero las de redes domésticas/de oficina,
-// al final las de adaptadores virtuales (WSL, Hyper-V, Docker...).
+// al final las de adaptadores virtuales (WSL, Hyper-V, Docker, VirtualBox, VPN, bridge...).
 func ipRank(ip net.IP, ifaceName string) int {
 	low := strings.ToLower(ifaceName)
-	for _, v := range []string{"vethernet", "vmware", "virtualbox", "hyper-v", "docker", "wsl", "vpn", "tap", "tun"} {
+	for _, v := range []string{
+		"vethernet", "vmware", "vmnet", "virtualbox", "vbox", "hyper-v",
+		"docker", "wsl", "vpn", "tap", "tun", "utun", "bridge", "virbr",
+		"awdl", "llw", "zerotier", "tailscale", "hamachi", "nordlynx", "wg",
+	} {
 		if strings.Contains(low, v) {
 			return 4
 		}
+	}
+	// Subredes típicas de VirtualBox (192.168.56.x), macOS VM bridge (192.168.64.x) y Hotspot/ICS (192.168.137.x)
+	if ip[0] == 192 && ip[1] == 168 && (ip[2] == 56 || ip[2] == 64 || ip[2] == 137) {
+		return 3
+	}
+	// Rango CGNAT usado por Tailscale/VPNs (100.64.0.0/10)
+	if ip[0] == 100 && ip[1] >= 64 && ip[1] <= 127 {
+		return 3
 	}
 	switch {
 	case ip[0] == 192 && ip[1] == 168:
@@ -306,15 +341,12 @@ func ipRank(ip net.IP, ifaceName string) int {
 	return 3
 }
 
-func localIPs() []string {
-	type cand struct {
-		ip   string
-		rank int
-	}
-	var found []cand
+func localIPInfos() []localIPInfo {
+	defIP := defaultOutboundIP()
+	var found []localIPInfo
 	ifs, err := net.Interfaces()
 	if err != nil {
-		return []string{}
+		return []localIPInfo{}
 	}
 	for _, ifc := range ifs {
 		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
@@ -330,24 +362,45 @@ func localIPs() []string {
 			if ip == nil || ip.IsLinkLocalUnicast() {
 				continue
 			}
-			found = append(found, cand{ip.String(), ipRank(ip, ifc.Name)})
+			rank := ipRank(ip, ifc.Name)
+			ipStr := ip.String()
+			if ipStr == defIP && rank < 3 {
+				rank = -1 // interfaz LAN/Wi-Fi activa según la tabla de rutas
+			}
+			found = append(found, localIPInfo{IP: ipStr, Name: ifc.Name, Rank: rank})
 		}
 	}
-	sort.SliceStable(found, func(i, j int) bool { return found[i].rank < found[j].rank })
-	out := make([]string, 0, len(found))
-	for _, c := range found {
-		out = append(out, c.ip)
+	sort.SliceStable(found, func(i, j int) bool { return found[i].Rank < found[j].Rank })
+	return found
+}
+
+func localIPs() []string {
+	infos := localIPInfos()
+	out := make([]string, 0, len(infos))
+	for _, c := range infos {
+		out = append(out, c.IP)
 	}
 	return out
 }
 
+func (a *App) invalidateNetworkCache() {
+	a.cacheMu.Lock()
+	a.cacheAt = time.Time{}
+	a.cacheMu.Unlock()
+}
+
 // slowInfo devuelve carpetas rápidas, IPs y espacio libre sin tocar el disco ni la red en cada
 // actualización (una carpeta de red caída podría congelar la interfaz).
-func (a *App) slowInfo(destDir string) ([]FolderOption, []string, uint64) {
+func (a *App) slowInfo(destDir string) ([]FolderOption, []string, []localIPInfo, uint64) {
 	a.cacheMu.Lock()
 	defer a.cacheMu.Unlock()
 	if a.cacheDest == nil || a.cacheFreeDir != destDir || time.Since(a.cacheAt) > 4*time.Second {
-		a.cacheDest, a.cacheIPs, a.cacheAt = destOptions(), localIPs(), time.Now()
+		infos := localIPInfos()
+		ips := make([]string, 0, len(infos))
+		for _, c := range infos {
+			ips = append(ips, c.IP)
+		}
+		a.cacheDest, a.cacheIPs, a.cacheIPInfos, a.cacheAt = destOptions(), ips, infos, time.Now()
 		a.cacheFreeDir = destDir
 		if free, err := freeDiskSpace(destDir); err == nil {
 			a.cacheDestFree = free
@@ -355,17 +408,17 @@ func (a *App) slowInfo(destDir string) ([]FolderOption, []string, uint64) {
 			a.cacheDestFree = 0
 		}
 	}
-	return a.cacheDest, a.cacheIPs, a.cacheDestFree
+	return a.cacheDest, a.cacheIPs, a.cacheIPInfos, a.cacheDestFree
 }
 
 func (a *App) snapshot() State {
 	a.mu.Lock()
 	destDir := a.cfg.DestDir
 	a.mu.Unlock()
-	opts, ips, destFree := a.slowInfo(destDir)
+	opts, ips, ipInfos, destFree := a.slowInfo(destDir)
 	remoteView := a.remote.snapshot()
 	codeView := a.p2p.snapshot()
-	webShareView := a.webShare.snapshot(ips)
+	webShareView := a.webShare.snapshot(ipInfos, remoteView.IP)
 
 	a.mu.Lock()
 	defer a.mu.Unlock()

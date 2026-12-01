@@ -26,14 +26,25 @@ import (
 
 const defaultWebSharePort = 47626
 
+// WebShareEndpoint representa una dirección IP/red desde la que se puede abrir el portal QR.
+type WebShareEndpoint struct {
+	IP       string `json:"ip"`
+	Label    string `json:"label"`
+	URL      string `json:"url"`
+	Selected bool   `json:"selected,omitempty"`
+}
+
 // WebShareView describe el estado del portal web/QR para celulares y navegadores.
 type WebShareView struct {
-	Active bool     `json:"active"`
-	URL    string   `json:"url,omitempty"`
-	URLs   []string `json:"urls,omitempty"`
-	Port   int      `json:"port,omitempty"`
-	QRSvg  string   `json:"qrSvg,omitempty"`
-	Error  string   `json:"error,omitempty"`
+	Active     bool               `json:"active"`
+	URL        string             `json:"url,omitempty"`
+	URLs       []string           `json:"urls,omitempty"`
+	Endpoints  []WebShareEndpoint `json:"endpoints,omitempty"`
+	Port       int                `json:"port,omitempty"`
+	QRSvg      string             `json:"qrSvg,omitempty"`
+	Hits       int                `json:"hits,omitempty"`
+	LastClient string             `json:"lastClient,omitempty"`
+	Error      string             `json:"error,omitempty"`
 }
 
 type webShareFile struct {
@@ -45,12 +56,15 @@ type webShareFile struct {
 type webShareManager struct {
 	app *App
 
-	mu    sync.Mutex
-	srv   *http.Server
-	ln    net.Listener
-	port  int
-	token string
-	err   string
+	mu         sync.Mutex
+	srv        *http.Server
+	ln         net.Listener
+	port       int
+	token      string
+	selectedIP string
+	hits       int
+	lastClient string
+	err        string
 }
 
 func newWebShareManager(a *App) *webShareManager {
@@ -83,6 +97,7 @@ func qrCodeSVG(content string) (string, error) {
 }
 
 func (m *webShareManager) start() error {
+	m.app.invalidateNetworkCache()
 	m.mu.Lock()
 	if m.srv != nil {
 		m.mu.Unlock()
@@ -91,10 +106,13 @@ func (m *webShareManager) start() error {
 	var ln net.Listener
 	var err error
 	for i := 0; i < 10; i++ {
-		ln, err = net.Listen("tcp", ":"+strconv.Itoa(defaultWebSharePort+i))
+		ln, err = net.Listen("tcp4", "0.0.0.0:"+strconv.Itoa(defaultWebSharePort+i))
 		if err == nil {
 			break
 		}
+	}
+	if err != nil {
+		ln, err = net.Listen("tcp4", "0.0.0.0:0")
 	}
 	if err != nil {
 		ln, err = net.Listen("tcp", ":0")
@@ -116,9 +134,12 @@ func (m *webShareManager) start() error {
 	m.srv = srv
 	m.port = port
 	m.token = tok
+	m.hits = 0
+	m.lastClient = ""
 	m.err = ""
 	m.mu.Unlock()
 
+	log.Printf("[portal QR] escuchando en 0.0.0.0:%d", port)
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("portal QR: %v", err)
@@ -135,6 +156,8 @@ func (m *webShareManager) stop() {
 	m.ln = nil
 	m.port = 0
 	m.token = ""
+	m.hits = 0
+	m.lastClient = ""
 	m.err = ""
 	m.mu.Unlock()
 	if srv != nil {
@@ -146,45 +169,103 @@ func (m *webShareManager) stop() {
 }
 
 func (m *webShareManager) rotate() error {
+	m.app.invalidateNetworkCache()
 	m.mu.Lock()
 	if m.srv == nil {
 		m.mu.Unlock()
 		return m.start()
 	}
 	m.token = randomID(12)
+	m.hits = 0
+	m.lastClient = ""
 	m.mu.Unlock()
 	m.app.touch()
 	return nil
 }
 
-func (m *webShareManager) snapshot(ips []string) WebShareView {
+func (m *webShareManager) selectIP(ip string) {
+	m.mu.Lock()
+	m.selectedIP = strings.TrimSpace(ip)
+	m.mu.Unlock()
+	m.app.touch()
+}
+
+func (m *webShareManager) recordHit(remoteAddr string) {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	if host == "127.0.0.1" || host == "::1" {
+		return
+	}
+	m.mu.Lock()
+	m.hits++
+	m.lastClient = host
+	m.mu.Unlock()
+	m.app.touch()
+}
+
+func (m *webShareManager) snapshot(ipInfos []localIPInfo, remoteIP string) WebShareView {
 	m.mu.Lock()
 	active := m.srv != nil
 	port := m.port
 	tok := m.token
+	selIP := m.selectedIP
+	hits := m.hits
+	lastClient := m.lastClient
 	errMsg := m.err
 	m.mu.Unlock()
 
 	if !active {
 		return WebShareView{Error: errMsg}
 	}
-	urls := make([]string, 0, max(len(ips), 1))
-	for _, ip := range ips {
-		if ip != "" {
-			urls = append(urls, fmt.Sprintf("http://%s:%d/s/%s", ip, port, tok))
+	seen := make(map[string]bool, len(ipInfos)+2)
+	endpoints := make([]WebShareEndpoint, 0, len(ipInfos)+1)
+	urls := make([]string, 0, len(ipInfos)+1)
+	addEP := func(ip, label string) {
+		if ip == "" || seen[ip] {
+			return
+		}
+		seen[ip] = true
+		u := fmt.Sprintf("http://%s:%d/s/%s", ip, port, tok)
+		urls = append(urls, u)
+		endpoints = append(endpoints, WebShareEndpoint{IP: ip, Label: label, URL: u})
+	}
+	for _, info := range ipInfos {
+		lbl := info.Name
+		if lbl == "" {
+			lbl = "Red local"
+		}
+		addEP(info.IP, lbl)
+	}
+	if remoteIP != "" {
+		addEP(remoteIP, "Tailscale")
+	}
+	if len(endpoints) == 0 {
+		addEP("127.0.0.1", "Este equipo")
+	}
+
+	selIdx := 0
+	if selIP != "" {
+		for i, ep := range endpoints {
+			if ep.IP == selIP {
+				selIdx = i
+				break
+			}
 		}
 	}
-	if len(urls) == 0 {
-		urls = append(urls, fmt.Sprintf("http://127.0.0.1:%d/s/%s", port, tok))
-	}
-	primary := urls[0]
+	endpoints[selIdx].Selected = true
+	primary := endpoints[selIdx].URL
 	svg, _ := qrCodeSVG(primary)
 	return WebShareView{
-		Active: true,
-		URL:    primary,
-		URLs:   urls,
-		Port:   port,
-		QRSvg:  svg,
+		Active:     true,
+		URL:        primary,
+		URLs:       urls,
+		Endpoints:  endpoints,
+		Port:       port,
+		QRSvg:      svg,
+		Hits:       hits,
+		LastClient: lastClient,
 	}
 }
 
@@ -214,7 +295,13 @@ func (m *webShareManager) expandedSelection() []sendFile {
 
 func (m *webShareManager) handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "Pásalo está activo aquí. Escanea el código QR en la pantalla del computador para entrar con tu enlace privado.")
+	})
 	mux.HandleFunc("GET /s/{tok}", m.handlePage)
+	mux.HandleFunc("GET /s/{tok}/", m.handlePage)
 	mux.HandleFunc("GET /s/{tok}/api/state", m.handleState)
 	mux.HandleFunc("GET /s/{tok}/api/download/{idx}", m.handleDownload)
 	mux.HandleFunc("GET /s/{tok}/api/download-all", m.handleDownloadAll)
@@ -229,6 +316,7 @@ func (m *webShareManager) handlePage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Enlace de Pásalo vencido o no válido.", http.StatusForbidden)
 		return
 	}
+	m.recordHit(r.RemoteAddr)
 	raw, err := fs.ReadFile(webFS, "web/mobile.html")
 	if err != nil {
 		http.Error(w, "Portal no disponible", http.StatusInternalServerError)

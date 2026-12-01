@@ -399,14 +399,29 @@ try {
             <button type="button" class="btn btn-primary" id="mobStart"><svg class="ic"><use href="icons.svg#i-power"/></svg>Activar portal QR</button>
           </div>
           <div class="qr-wrap" id="mobOn" hidden>
+            <div class="ok-line" id="mobConnectedBadge" hidden><svg class="ic"><use href="icons.svg#i-circle-check"/></svg><span id="mobConnectedTxt">Celular conectado</span></div>
             <div class="qr-frame" id="mobQr"></div>
             <div class="qr-url mono" id="mobUrl"></div>
+            <div class="ips" id="mobEndpoints" hidden></div>
             <div class="qr-btns">
               <button type="button" class="btn btn-primary btn-sm" id="mobCopyUrl"><svg class="ic"><use href="icons.svg#i-copy"/></svg>Copiar enlace</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="mobTestSelf" title="Abrir este enlace en el navegador de este equipo"><svg class="ic"><use href="icons.svg#i-external-link"/></svg>Probar aquí</button>
               <button type="button" class="btn btn-ghost btn-sm" id="mobRotate" title="Generar un enlace y QR nuevos"><svg class="ic"><use href="icons.svg#i-refresh-cw"/></svg>Nuevo QR</button>
               <button type="button" class="btn btn-danger btn-sm" id="mobStop">Apagar</button>
             </div>
             <p class="hint">Escanea el QR con la cámara del celular (mismo Wi-Fi). Desde ahí podrá <b>subir archivos</b> a tu carpeta de destino o <b>descargar</b> los que elijas a la derecha.</p>
+            <details class="manual" id="mobHelp" style="width:100%;text-align:left">
+              <summary><svg class="ic"><use href="icons.svg#i-triangle-alert"/></svg>¿No carga la página en el celular?</summary>
+              <ol class="steps">
+                <li>Comprueba que el celular esté en el <b>mismo Wi-Fi</b> (sin datos móviles ni VPN activa).</li>
+                <li>Si aparecen varias direcciones arriba, toca la de tu <b>Wi-Fi</b> para actualizar el QR.</li>
+                <li>En Windows, el Wi-Fi debe estar en perfil <b>Red privada</b> y <b>Pásalo</b> permitido en el Firewall.</li>
+              </ol>
+              <div class="line" style="margin-top:10px;flex-wrap:wrap">
+                <button type="button" class="btn btn-ghost btn-sm" id="mobOpenWifi">Abrir ajustes de Wi-Fi</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="mobOpenFirewall">Abrir Firewall</button>
+              </div>
+            </details>
           </div>
         </div>
 
