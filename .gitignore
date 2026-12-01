@@ -6,3 +6,5 @@ dist/
 /pasalo
 share/bin/
 share/obj/
+__pycache__/
+*.pyc
