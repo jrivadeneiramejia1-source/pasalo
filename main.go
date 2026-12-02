@@ -18,7 +18,7 @@ import (
 )
 
 // version se reemplaza al compilar (-ldflags "-X main.version=...").
-var version = "2.5.1"
+var version = "2.6.0"
 
 const defaultUIPort = 47611
 

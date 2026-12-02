@@ -19,14 +19,20 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 const (
-	protocolVersion     = 2
-	defaultChunkSize    = 8 << 20 // 8 MiB por bloque (2 TB = 262,144 bloques → bitset de 32 KB)
+	protocolVersion     = 3
+	defaultChunkSize    = 8 << 20 // 8 MiB en LAN (2 TB = 262,144 bloques → bitset de 32 KB)
+	wanChunkSize        = 1 << 20 // 1 MiB en WAN/P2P: satura las 4 conexiones QUIC desde archivos de 4 MiB y reduce cola final
 	minChunkSize        = 64 << 10
 	maxChunkSize        = 32 << 20
 	defaultChunkWorkers = 4
+	wanChunkWorkers     = 8
+	wanSmallWorkers     = 12
+	zstdMinChunkBytes   = 4 << 10
 	diskReserveMargin   = 64 << 20
 	resumeMaxAge        = 14 * 24 * time.Hour
 )
@@ -39,6 +45,99 @@ var (
 	reconnectInitialDelay       = 2 * time.Second
 	reconnectMaxDelay           = 30 * time.Second
 )
+
+// ---------------------------------------------------------------- compresión Zstd inteligente y pools de búfer
+
+var incompressibleExt = map[string]bool{
+	".mp4": true, ".mkv": true, ".mov": true, ".avi": true, ".webm": true,
+	".m4v": true, ".wmv": true, ".flv": true, ".3gp": true,
+	".jpg": true, ".jpeg": true, ".png": true, ".webp": true, ".gif": true,
+	".heic": true, ".heif": true, ".avif": true,
+	".zip": true, ".rar": true, ".7z": true, ".gz": true, ".tgz": true,
+	".bz2": true, ".xz": true, ".zst": true, ".lz4": true,
+	".mp3": true, ".aac": true, ".m4a": true, ".ogg": true, ".opus": true,
+	".flac": true, ".wma": true,
+	".docx": true, ".xlsx": true, ".pptx": true, ".odt": true, ".ods": true,
+	".odp": true, ".epub": true,
+	".apk": true, ".ipa": true, ".jar": true, ".whl": true, ".deb": true,
+	".rpm": true, ".dmg": true, ".pkg": true,
+}
+
+func shouldTryCompress(name string) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	if ext == "" {
+		return true
+	}
+	return !incompressibleExt[ext]
+}
+
+var zstdEncPool = sync.Pool{
+	New: func() any {
+		enc, _ := zstd.NewWriter(nil,
+			zstd.WithEncoderLevel(zstd.SpeedFastest),
+			zstd.WithEncoderConcurrency(1),
+		)
+		return enc
+	},
+}
+
+var zstdDecPool = sync.Pool{
+	New: func() any {
+		dec, _ := zstd.NewReader(nil,
+			zstd.WithDecoderConcurrency(1),
+			zstd.WithDecoderMaxMemory(64<<20),
+		)
+		return dec
+	},
+}
+
+func zstdEncode(src []byte) []byte {
+	enc, _ := zstdEncPool.Get().(*zstd.Encoder)
+	if enc == nil {
+		return nil
+	}
+	defer zstdEncPool.Put(enc)
+	return enc.EncodeAll(src, make([]byte, 0, len(src)/2+64))
+}
+
+// zstdDecodeExact descomprime src exactamente en dst (len(dst) == wantLen) sin
+// permitir bombas de compresión ni asignaciones mayores a wantLen.
+func zstdDecodeExact(src, dst []byte) error {
+	dec, _ := zstdDecPool.Get().(*zstd.Decoder)
+	if dec == nil {
+		return errors.New("decodificador zstd no disponible")
+	}
+	defer zstdDecPool.Put(dec)
+	if err := dec.Reset(bytes.NewReader(src)); err != nil {
+		return err
+	}
+	if _, err := io.ReadFull(dec, dst); err != nil {
+		return err
+	}
+	var extra [1]byte
+	if n, err := dec.Read(extra[:]); n != 0 || (err != nil && !errors.Is(err, io.EOF)) {
+		return errors.New("tamaño descomprimido excede el bloque esperado")
+	}
+	return nil
+}
+
+var (
+	chunkBufWanPool = sync.Pool{New: func() any { b := make([]byte, wanChunkSize); return &b }}
+	chunkBuf8MPool  = sync.Pool{New: func() any { b := make([]byte, defaultChunkSize); return &b }}
+)
+
+func getChunkBuf(n int64) ([]byte, func()) {
+	switch {
+	case n > 256<<10 && n <= wanChunkSize:
+		p := chunkBufWanPool.Get().(*[]byte)
+		return (*p)[:n], func() { chunkBufWanPool.Put(p) }
+	case n > wanChunkSize && n <= defaultChunkSize:
+		p := chunkBuf8MPool.Get().(*[]byte)
+		return (*p)[:n], func() { chunkBuf8MPool.Put(p) }
+	default:
+		return make([]byte, n), func() {}
+	}
+}
 
 // ---------------------------------------------------------------- bitset compacto
 
@@ -433,7 +532,7 @@ func (s *recvSession) confirmedBytesLocked() int64 {
 	return sum
 }
 
-// ---------------------------------------------------------------- endpoints servidor v2
+// ---------------------------------------------------------------- endpoints servidor v2/v3
 
 func (a *App) handleChunk(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("sid")
@@ -462,8 +561,20 @@ func (a *App) handleChunk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wantLen := chunkLength(s.files[idx].Size, s.chunkSize, cidx)
-	if r.ContentLength != wantLen {
-		writeJSON(w, 400, errResp{"tamaño de bloque inesperado"})
+	enc := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Chunk-Encoding")))
+	switch enc {
+	case "":
+		if r.ContentLength != wantLen {
+			writeJSON(w, 400, errResp{"tamaño de bloque inesperado"})
+			return
+		}
+	case "zstd":
+		if r.ContentLength <= 0 || r.ContentLength > wantLen+4096 {
+			writeJSON(w, 400, errResp{"tamaño de bloque comprimido inesperado"})
+			return
+		}
+	default:
+		writeJSON(w, 400, errResp{"compresión de bloque no soportada"})
 		return
 	}
 	wantHash := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Chunk-SHA256")))
@@ -471,6 +582,7 @@ func (a *App) handleChunk(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, errResp{"falta suma de verificación del bloque"})
 		return
 	}
+	wantFinalize := r.Header.Get("X-Finalize") == "1" && totalChunks == 1 && cidx == 0
 
 	s.mu.Lock()
 	if s.t.canceled.Load() {
@@ -485,7 +597,7 @@ func (a *App) handleChunk(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, done := s.saved[idx]; done {
 		s.mu.Unlock()
-		writeJSON(w, 200, map[string]bool{"ok": true})
+		writeJSON(w, 200, map[string]bool{"ok": true, "finalized": true})
 		return
 	}
 	s.mu.Unlock()
@@ -497,17 +609,43 @@ func (a *App) handleChunk(w http.ResponseWriter, r *http.Request) {
 
 	rc := http.NewResponseController(w)
 	ar := &activityReader{r: r.Body, s: s, rc: rc, t: s.t, a: a}
-	buf := make([]byte, wantLen)
-	_, rerr := io.ReadFull(ar, buf)
-	if rerr != nil {
-		s.t.done.Add(-ar.written)
-		if s.t.canceled.Load() {
-			writeJSON(w, 410, errResp{"cancelado"})
+
+	buf, putBuf := getChunkBuf(wantLen)
+	defer putBuf()
+
+	if enc == "zstd" {
+		wireBuf, putWire := getChunkBuf(r.ContentLength)
+		_, rerr := io.ReadFull(ar, wireBuf)
+		if rerr != nil {
+			putWire()
+			s.t.done.Add(-ar.written)
+			if s.t.canceled.Load() {
+				writeJSON(w, 410, errResp{"cancelado"})
+				return
+			}
+			writeJSON(w, 499, errResp{describeRecvError(rerr)})
 			return
 		}
-		writeJSON(w, 499, errResp{describeRecvError(rerr)})
-		return
+		derr := zstdDecodeExact(wireBuf, buf)
+		putWire()
+		if derr != nil {
+			s.t.done.Add(-ar.written)
+			writeJSON(w, 422, errResp{"bloque comprimido dañado en el tránsito"})
+			return
+		}
+	} else {
+		_, rerr := io.ReadFull(ar, buf)
+		if rerr != nil {
+			s.t.done.Add(-ar.written)
+			if s.t.canceled.Load() {
+				writeJSON(w, 410, errResp{"cancelado"})
+				return
+			}
+			writeJSON(w, 499, errResp{describeRecvError(rerr)})
+			return
+		}
 	}
+
 	sum := sha256.Sum256(buf)
 	if hex.EncodeToString(sum[:]) != wantHash {
 		s.t.done.Add(-ar.written)
@@ -569,8 +707,11 @@ func (a *App) handleChunk(w http.ResponseWriter, r *http.Request) {
 	if !bs.set(cidx) {
 		// bloque ya había llegado en otro intento: no contar dos veces
 		s.t.done.Add(-ar.written)
+	} else if diff := wantLen - ar.written; diff != 0 {
+		// bloque llegó comprimido: completar conteo hasta el tamaño lógico real
+		s.t.done.Add(diff)
 	}
-	if time.Since(s.lastPersist) >= 2*time.Second {
+	if !wantFinalize && time.Since(s.lastPersist) >= 2*time.Second {
 		s.lastPersist = time.Now()
 		toSave = s.buildResumeRecordLocked()
 	}
@@ -578,8 +719,118 @@ func (a *App) handleChunk(w http.ResponseWriter, r *http.Request) {
 	if toSave != nil {
 		a.saveResume(toSave)
 	}
-	a.touch()
+
+	if wantFinalize {
+		if code, msg := a.finalizeFile(s, idx); code != 200 {
+			writeJSON(w, code, errResp{msg})
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true, "finalized": true})
+		return
+	}
+
+	a.touchProgress()
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (a *App) finalizeFile(s *recvSession, idx int) (int, string) {
+	s.mu.Lock()
+	if s.t.canceled.Load() {
+		s.mu.Unlock()
+		return 410, "cancelado"
+	}
+	if s.finished {
+		s.mu.Unlock()
+		return 404, "sesión expirada"
+	}
+	if _, already := s.saved[idx]; already {
+		s.mu.Unlock()
+		return 200, ""
+	}
+	if s.inFlight[idx] {
+		s.mu.Unlock()
+		return 409, "archivo finalizando en otro intento"
+	}
+	totalChunks := numChunks(s.files[idx].Size, s.chunkSize)
+	if totalChunks > 0 {
+		bs := s.bits[idx]
+		if bs == nil || !bs.complete(totalChunks) {
+			s.mu.Unlock()
+			return 409, "faltan bloques de este archivo"
+		}
+	}
+	s.inFlight[idx] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.inFlight, idx)
+		s.mu.Unlock()
+	}()
+	s.bump()
+
+	final, err := s.targetPath(idx)
+	if err != nil {
+		return 400, err.Error()
+	}
+	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
+		return 500, "No pude crear la carpeta: " + err.Error()
+	}
+
+	var part string
+	if totalChunks == 0 {
+		part, err = s.partPath(idx)
+		if err != nil {
+			return 400, err.Error()
+		}
+		if err := os.WriteFile(part, nil, 0o644); err != nil {
+			return 500, "No pude crear el archivo vacío: " + err.Error()
+		}
+	} else {
+		part, err = s.closePart(idx)
+		if err != nil {
+			return 500, "No pude cerrar el archivo temporal: " + err.Error()
+		}
+	}
+
+	if s.t.canceled.Load() {
+		_ = os.Remove(part)
+		return 410, "cancelado"
+	}
+
+	final, err = moveUnique(part, final)
+	if err != nil {
+		return 500, "No pude terminar de guardar el archivo: " + err.Error()
+	}
+	if mt := s.files[idx].MTime; mt > 0 {
+		tm := time.Unix(mt, 0)
+		_ = os.Chtimes(final, tm, tm)
+	}
+
+	var rec *resumeRecord
+	s.mu.Lock()
+	s.saved[idx] = final
+	delete(s.bits, idx)
+	if len(s.files) <= 10 || time.Since(s.lastPersist) >= 500*time.Millisecond {
+		rec = s.buildResumeRecordLocked()
+		s.lastPersist = time.Now()
+	}
+	s.mu.Unlock()
+	if rec != nil {
+		a.saveResume(rec)
+	}
+
+	s.t.filesDone.Add(1)
+	a.mu.Lock()
+	if s.t.Reveal == "" {
+		s.t.Reveal = final
+	}
+	a.mu.Unlock()
+	if len(s.files) <= 10 {
+		a.touch()
+	} else {
+		a.touchProgress()
+	}
+	return 200, ""
 }
 
 func (a *App) handleFileDone(w http.ResponseWriter, r *http.Request) {
@@ -598,96 +849,10 @@ func (a *App) handleFileDone(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, errResp{"archivo inválido"})
 		return
 	}
-	s.mu.Lock()
-	if s.t.canceled.Load() {
-		s.mu.Unlock()
-		writeJSON(w, 410, errResp{"cancelado"})
+	if code, msg := a.finalizeFile(s, idx); code != 200 {
+		writeJSON(w, code, errResp{msg})
 		return
 	}
-	if s.finished {
-		s.mu.Unlock()
-		writeJSON(w, 404, errResp{"sesión expirada"})
-		return
-	}
-	if _, already := s.saved[idx]; already {
-		s.mu.Unlock()
-		writeJSON(w, 200, map[string]bool{"ok": true})
-		return
-	}
-	totalChunks := numChunks(s.files[idx].Size, s.chunkSize)
-	if totalChunks > 0 {
-		bs := s.bits[idx]
-		if bs == nil || !bs.complete(totalChunks) {
-			s.mu.Unlock()
-			writeJSON(w, 409, errResp{"faltan bloques de este archivo"})
-			return
-		}
-	}
-	s.mu.Unlock()
-	s.bump()
-
-	final, err := s.targetPath(idx)
-	if err != nil {
-		writeJSON(w, 400, errResp{err.Error()})
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
-		writeJSON(w, 500, errResp{"No pude crear la carpeta: " + err.Error()})
-		return
-	}
-
-	var part string
-	if totalChunks == 0 {
-		part, err = s.partPath(idx)
-		if err != nil {
-			writeJSON(w, 400, errResp{err.Error()})
-			return
-		}
-		if err := os.WriteFile(part, nil, 0o644); err != nil {
-			writeJSON(w, 500, errResp{"No pude crear el archivo vacío: " + err.Error()})
-			return
-		}
-	} else {
-		part, err = s.closePart(idx)
-		if err != nil {
-			writeJSON(w, 500, errResp{"No pude cerrar el archivo temporal: " + err.Error()})
-			return
-		}
-	}
-
-	if s.t.canceled.Load() {
-		_ = os.Remove(part)
-		writeJSON(w, 410, errResp{"cancelado"})
-		return
-	}
-
-	final, err = moveUnique(part, final)
-	if err != nil {
-		writeJSON(w, 500, errResp{"No pude terminar de guardar el archivo: " + err.Error()})
-		return
-	}
-	if mt := s.files[idx].MTime; mt > 0 {
-		tm := time.Unix(mt, 0)
-		_ = os.Chtimes(final, tm, tm)
-	}
-
-	s.mu.Lock()
-	s.saved[idx] = final
-	delete(s.bits, idx)
-	rec := s.buildResumeRecordLocked()
-	s.lastPersist = time.Now()
-	s.mu.Unlock()
-	if rec != nil {
-		a.saveResume(rec)
-	}
-
-	s.t.filesDone.Add(1)
-	a.mu.Lock()
-	if s.t.Reveal == "" {
-		s.t.Reveal = final
-	}
-	a.mu.Unlock()
-	a.touch()
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -718,13 +883,14 @@ func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
 	completed, chunkBits := s.statusSnapshot()
 	writeJSON(w, 200, offerResp{
 		Session:   s.id,
+		Proto:     protocolVersion,
 		ChunkSize: s.chunkSize,
 		Completed: completed,
 		ChunkBits: chunkBits,
 	})
 }
 
-// ---------------------------------------------------------------- cliente v2 (bloques paralelos + reconexión automática)
+// ---------------------------------------------------------------- cliente v2/v3 (bloques paralelos + Zstd + 1-RTT + reconexión)
 
 type chunkProgressReader struct {
 	ctx  context.Context
@@ -745,7 +911,7 @@ func (p *chunkProgressReader) Read(b []byte) (int, error) {
 	if n > 0 {
 		p.sent.Add(int64(n))
 		p.t.done.Add(int64(n))
-		p.a.touch()
+		p.a.touchProgress()
 		if p.ctx != nil {
 			p.a.throttle(p.ctx, n)
 		}
@@ -765,9 +931,10 @@ type fatalSendError struct {
 func (e fatalSendError) Error() string { return e.msg }
 func (e fatalSendError) Unwrap() error { return errFatalSend }
 
-func (a *App) runSendV2(ctx context.Context, client *http.Client, base string, offer offerReq, initial offerResp, files []sendFile, t *Transfer) error {
+func (a *App) runSendV2(ctx context.Context, client *http.Client, base string, offer offerReq, initial offerResp, files []sendFile, isWAN bool, t *Transfer) error {
 	sid := initial.Session
 	chunkSize := initial.ChunkSize
+	peerProto := initial.Proto
 	doneSet := map[int]bool{}
 	bitsMap := map[int]*chunkBitset{}
 
@@ -775,6 +942,9 @@ func (a *App) runSendV2(ctx context.Context, client *http.Client, base string, o
 		sid = resp.Session
 		if resp.ChunkSize > 0 {
 			chunkSize = resp.ChunkSize
+		}
+		if resp.Proto > 0 {
+			peerProto = resp.Proto
 		}
 		doneSet = map[int]bool{}
 		for _, idx := range resp.Completed {
@@ -883,7 +1053,7 @@ func (a *App) runSendV2(ctx context.Context, client *http.Client, base string, o
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err := a.uploadRemainingV2(ctx, client, base, sid, chunkSize, files, doneSet, bitsMap, t)
+		err := a.uploadRemainingV2(ctx, client, base, sid, chunkSize, files, doneSet, bitsMap, isWAN, peerProto, t)
 		if err == nil {
 			// Todos los archivos completados: cerrar sesión
 			req, _ := http.NewRequestWithContext(ctx, "POST", base+"/v1/finish/"+sid, nil)
@@ -954,11 +1124,22 @@ func (a *App) sendOfferRequest(ctx context.Context, client *http.Client, base st
 	}
 }
 
-func (a *App) uploadRemainingV2(ctx context.Context, client *http.Client, base, sid string, chunkSize int64, files []sendFile, doneSet map[int]bool, bitsMap map[int]*chunkBitset, t *Transfer) error {
-	workers := transferChunkWorkers
-	if workers < 1 {
-		workers = 1
+func (a *App) uploadRemainingV2(ctx context.Context, client *http.Client, base, sid string, chunkSize int64, files []sendFile, doneSet map[int]bool, bitsMap map[int]*chunkBitset, isWAN bool, peerProto int, t *Transfer) error {
+	largeWorkers := transferChunkWorkers
+	smallWorkers := transferChunkWorkers
+	if isWAN && transferChunkWorkers == defaultChunkWorkers {
+		largeWorkers = wanChunkWorkers
+		smallWorkers = wanSmallWorkers
 	}
+	if largeWorkers < 1 {
+		largeWorkers = 1
+	}
+	if smallWorkers < 1 {
+		smallWorkers = 1
+	}
+
+	useZstd := isWAN && peerProto >= 3
+	singleRTT := peerProto >= 3
 
 	// Separar archivos grandes (> 1 bloque) y pequeños (<= 1 bloque) para paralelizar ambos casos
 	// sin abrir más de `workers` descriptores de archivo a la vez.
@@ -971,7 +1152,7 @@ func (a *App) uploadRemainingV2(ctx context.Context, client *http.Client, base, 
 			smallIdx = append(smallIdx, i)
 			continue
 		}
-		if err := a.uploadLargeFileV2(ctx, client, base, sid, chunkSize, i, f, bitsMap[i], workers, t); err != nil {
+		if err := a.uploadLargeFileV2(ctx, client, base, sid, chunkSize, i, f, bitsMap[i], largeWorkers, useZstd, t); err != nil {
 			return err
 		}
 		doneSet[i] = true
@@ -982,10 +1163,10 @@ func (a *App) uploadRemainingV2(ctx context.Context, client *http.Client, base, 
 	if len(smallIdx) == 0 {
 		return nil
 	}
-	return a.uploadSmallBatchV2(ctx, client, base, sid, chunkSize, files, smallIdx, doneSet, bitsMap, workers, t)
+	return a.uploadSmallBatchV2(ctx, client, base, sid, chunkSize, files, smallIdx, doneSet, bitsMap, smallWorkers, useZstd, singleRTT, t)
 }
 
-func (a *App) uploadLargeFileV2(ctx context.Context, client *http.Client, base, sid string, chunkSize int64, idx int, f sendFile, bs *chunkBitset, workers int, t *Transfer) error {
+func (a *App) uploadLargeFileV2(ctx context.Context, client *http.Client, base, sid string, chunkSize int64, idx int, f sendFile, bs *chunkBitset, workers int, useZstd bool, t *Transfer) error {
 	fh, err := os.Open(f.abs)
 	if err != nil {
 		return fatalSendError{fmt.Sprintf("No pude leer «%s»: %v", filepath.Base(f.abs), err)}
@@ -1023,6 +1204,9 @@ func (a *App) uploadLargeFileV2(ctx context.Context, client *http.Client, base, 
 			})
 		}
 
+		fileCompressible := useZstd && shouldTryCompress(f.rel)
+		var incompressible atomic.Bool
+
 		wCount := workers
 		if len(missing) < wCount {
 			wCount = len(missing)
@@ -1033,7 +1217,8 @@ func (a *App) uploadLargeFileV2(ctx context.Context, client *http.Client, base, 
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				buf := make([]byte, chunkSize)
+				buf, putBuf := getChunkBuf(chunkSize)
+				defer putBuf()
 				for cidx := range jobs {
 					if runCtx.Err() != nil {
 						return
@@ -1045,9 +1230,11 @@ func (a *App) uploadLargeFileV2(ctx context.Context, client *http.Client, base, 
 						setErr(fatalSendError{fmt.Sprintf("No pude leer «%s»: %v", filepath.Base(f.abs), rerr)})
 						return
 					}
+					tryComp := fileCompressible && !incompressible.Load()
 					var uerr error
+					var shrunk bool
 					for attempt := 0; attempt < 3; attempt++ {
-						uerr = a.uploadOneChunk(runCtx, client, base, sid, idx, cidx, slice, t)
+						_, shrunk, uerr = a.uploadOneChunkOpts(runCtx, client, base, sid, idx, cidx, slice, tryComp, false, t)
 						if !errors.Is(uerr, errCorrupt) {
 							break
 						}
@@ -1055,6 +1242,10 @@ func (a *App) uploadLargeFileV2(ctx context.Context, client *http.Client, base, 
 					if uerr != nil {
 						setErr(uerr)
 						return
+					}
+					if tryComp && !shrunk && clen >= zstdMinChunkBytes {
+						// Este archivo no comprime bien (<8% ahorro): saltar Zstd en los bloques restantes.
+						incompressible.Store(true)
 					}
 				}
 			}()
@@ -1078,7 +1269,7 @@ func (a *App) uploadLargeFileV2(ctx context.Context, client *http.Client, base, 
 	return a.sendFileDone(ctx, client, base, sid, idx)
 }
 
-func (a *App) uploadSmallBatchV2(ctx context.Context, client *http.Client, base, sid string, chunkSize int64, files []sendFile, indices []int, doneSet map[int]bool, bitsMap map[int]*chunkBitset, workers int, t *Transfer) error {
+func (a *App) uploadSmallBatchV2(ctx context.Context, client *http.Client, base, sid string, chunkSize int64, files []sendFile, indices []int, doneSet map[int]bool, bitsMap map[int]*chunkBitset, workers int, useZstd, singleRTT bool, t *Transfer) error {
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 
@@ -1111,8 +1302,9 @@ func (a *App) uploadSmallBatchV2(ctx context.Context, client *http.Client, base,
 				a.mu.Lock()
 				t.Current = f.rel
 				a.mu.Unlock()
-				a.touch()
+				a.touchProgress()
 
+				alreadyFinalized := false
 				if f.size > 0 {
 					bs := bitsMap[idx]
 					if bs == nil || !bs.has(0) {
@@ -1125,9 +1317,10 @@ func (a *App) uploadSmallBatchV2(ctx context.Context, client *http.Client, base,
 							setErr(fatalSendError{fmt.Sprintf("El archivo «%s» cambió mientras se enviaba", filepath.Base(f.abs))})
 							return
 						}
+						tryComp := useZstd && shouldTryCompress(f.rel)
 						var uerr error
 						for attempt := 0; attempt < 3; attempt++ {
-							uerr = a.uploadOneChunk(runCtx, client, base, sid, idx, 0, data, t)
+							alreadyFinalized, _, uerr = a.uploadOneChunkOpts(runCtx, client, base, sid, idx, 0, data, tryComp, singleRTT, t)
 							if !errors.Is(uerr, errCorrupt) {
 								break
 							}
@@ -1138,15 +1331,17 @@ func (a *App) uploadSmallBatchV2(ctx context.Context, client *http.Client, base,
 						}
 					}
 				}
-				if derr := a.sendFileDone(runCtx, client, base, sid, idx); derr != nil {
-					setErr(derr)
-					return
+				if !alreadyFinalized {
+					if derr := a.sendFileDone(runCtx, client, base, sid, idx); derr != nil {
+						setErr(derr)
+						return
+					}
 				}
 				mu.Lock()
 				doneSet[idx] = true
 				mu.Unlock()
 				t.filesDone.Add(1)
-				a.touch()
+				a.touchProgress()
 			}
 		}()
 	}
@@ -1161,48 +1356,78 @@ feed:
 	}
 	close(jobs)
 	wg.Wait()
+	a.touch()
 	return firstErr
 }
 
 func (a *App) uploadOneChunk(ctx context.Context, client *http.Client, base, sid string, idx, cidx int, data []byte, t *Transfer) error {
+	_, _, err := a.uploadOneChunkOpts(ctx, client, base, sid, idx, cidx, data, false, false, t)
+	return err
+}
+
+func (a *App) uploadOneChunkOpts(ctx context.Context, client *http.Client, base, sid string, idx, cidx int, data []byte, tryCompress, finalize bool, t *Transfer) (finalized bool, compressed bool, err error) {
 	sum := sha256.Sum256(data)
-	pr := &chunkProgressReader{ctx: ctx, r: bytes.NewReader(data), t: t, a: a}
+	wire := data
+	encHdr := ""
+	if tryCompress && len(data) >= zstdMinChunkBytes {
+		if comp := zstdEncode(data); len(comp) > 0 && len(comp) < (len(data)*92)/100 {
+			wire = comp
+			encHdr = "zstd"
+			compressed = true
+		}
+	}
+
+	pr := &chunkProgressReader{ctx: ctx, r: bytes.NewReader(wire), t: t, a: a}
 	req, err := http.NewRequestWithContext(ctx, "PUT", fmt.Sprintf("%s/v1/chunk/%s/%d/%d", base, sid, idx, cidx), pr)
 	if err != nil {
-		return err
+		return false, compressed, err
 	}
-	req.ContentLength = int64(len(data))
+	req.ContentLength = int64(len(wire))
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("X-Chunk-SHA256", hex.EncodeToString(sum[:]))
+	if encHdr != "" {
+		req.Header.Set("X-Chunk-Encoding", encHdr)
+	}
+	if finalize {
+		req.Header.Set("X-Finalize", "1")
+	}
 
 	resp, err := client.Do(req)
 	if err != nil {
 		t.done.Add(-pr.sent.Swap(0))
-		return err
+		return false, compressed, err
 	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	resp.Body.Close()
 
 	switch resp.StatusCode {
 	case 200:
-		return nil
+		if diff := int64(len(data)) - pr.sent.Load(); diff != 0 {
+			t.done.Add(diff)
+		}
+		var cr struct {
+			Ok        bool `json:"ok"`
+			Finalized bool `json:"finalized"`
+		}
+		_ = json.Unmarshal(raw, &cr)
+		return cr.Finalized, compressed, nil
 	case 410:
 		t.done.Add(-pr.sent.Swap(0))
-		return errPeerCanceled
+		return false, compressed, errPeerCanceled
 	case 422:
 		t.done.Add(-pr.sent.Swap(0))
-		return errCorrupt
+		return false, compressed, errCorrupt
 	case 507:
 		t.done.Add(-pr.sent.Swap(0))
 		var er errResp
 		_ = json.Unmarshal(raw, &er)
 		if er.Error != "" {
-			return fatalSendError{er.Error}
+			return false, compressed, fatalSendError{er.Error}
 		}
-		return fatalSendError{"El disco del otro equipo se quedó sin espacio"}
+		return false, compressed, fatalSendError{"El disco del otro equipo se quedó sin espacio"}
 	default:
 		t.done.Add(-pr.sent.Swap(0))
-		return fmt.Errorf("error subiendo bloque %d (%d)", cidx, resp.StatusCode)
+		return false, compressed, fmt.Errorf("error subiendo bloque %d (%d)", cidx, resp.StatusCode)
 	}
 }
 

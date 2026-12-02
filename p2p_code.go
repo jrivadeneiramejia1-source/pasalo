@@ -27,10 +27,12 @@ import (
 
 	"github.com/hashicorp/yamux"
 	"github.com/pion/datachannel"
+	"github.com/pion/ice/v4"
+	"github.com/pion/transport/v5"
 	"github.com/pion/webrtc/v4"
 )
 
-// CodeView expone el estado del modo "Código P2P directo" (WebRTC sin cuentas).
+// CodeView expone el estado del modo "Código P2P directo" (QUIC HTTP/3 + respaldo WebRTC sin cuentas).
 type CodeView struct {
 	Code  string `json:"code,omitempty"`
 	Ready bool   `json:"ready"`
@@ -402,29 +404,59 @@ var defaultICEServers = []webrtc.ICEServer{
 }
 
 type signalEnvelope struct {
-	Nonce string                    `json:"n"`
-	SDP   webrtc.SessionDescription `json:"s"`
+	Nonce string                     `json:"n"`
+	Proto string                     `json:"p,omitempty"` // "ice-quic-v1" | "" (WebRTC clásico)
+	SDP   *webrtc.SessionDescription `json:"s,omitempty"`
+	ICE   *iceQuicSignal             `json:"q,omitempty"`
 }
 
 type p2pOutbound struct {
 	code   string
-	pc     *webrtc.PeerConnection
+	quic   *p2pQuicOutbound       // motor principal v2.6: ICE + QUIC HTTP/3 + RS-FEC adaptativo
+	pc     *webrtc.PeerConnection // respaldo compatible con Pásalo <= v2.5.1
 	sess   *yamux.Session
 	devID  string
 	cancel context.CancelFunc
 }
 
+func (o *p2pOutbound) isClosed() bool {
+	if o == nil {
+		return true
+	}
+	if o.quic != nil {
+		return o.quic.isClosed()
+	}
+	return o.sess == nil || o.sess.IsClosed()
+}
+
+func (o *p2pOutbound) routeSummary() string {
+	if o == nil {
+		return ""
+	}
+	if o.quic != nil {
+		return o.quic.routeSummary()
+	}
+	if o.sess != nil && !o.sess.IsClosed() {
+		return "WebRTC (compatibilidad)"
+	}
+	return ""
+}
+
 type p2pInbound struct {
+	quic    *p2pQuicInbound
 	pc      *webrtc.PeerConnection
 	sess    *yamux.Session
 	httpSrv *http.Server
 }
 
 type codeManager struct {
-	mu         sync.Mutex
-	app        *App
-	sig        signalTransport
-	iceServers []webrtc.ICEServer
+	mu          sync.Mutex
+	app         *App
+	sig         signalTransport
+	iceServers  []webrtc.ICEServer
+	netFactory         func() transport.Net // opcional en pruebas WAN (vnet)
+	disableQuic        bool                 // opcional en pruebas de compatibilidad WebRTC
+	skipWebRTCFallback bool                 // opcional en pruebas rápidas solo QUIC
 
 	// Lado receptor (escuchando con código)
 	recvCode   string
@@ -451,8 +483,17 @@ func newCodeManager(a *App) *codeManager {
 func (cm *codeManager) newWebRTCAPI() *webrtc.API {
 	var se webrtc.SettingEngine
 	se.DetachDataChannels()
-	se.SetSCTPMaxReceiveBufferSize(4 << 20)
+	se.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
+	se.SetSCTPMaxReceiveBufferSize(8 << 20)
+	se.EnableSCTPZeroChecksum(true)
 	se.SetICETimeouts(12*time.Second, 25*time.Second, 2*time.Second)
+	var customNet transport.Net
+	if cm.netFactory != nil {
+		customNet = cm.netFactory()
+	}
+	if tn := newBufferedTransportNet(customNet); tn != nil {
+		se.SetNet(tn)
+	}
 	return webrtc.NewAPI(webrtc.WithSettingEngine(se))
 }
 
@@ -524,6 +565,9 @@ func (cm *codeManager) stop() {
 	}
 	cm.mu.Unlock()
 	for _, x := range inb {
+		if x.quic != nil {
+			x.quic.close()
+		}
 		if x.httpSrv != nil {
 			_ = x.httpSrv.Close()
 		}
@@ -546,6 +590,9 @@ func (cm *codeManager) closeOutbound(o *p2pOutbound) {
 	if o.cancel != nil {
 		o.cancel()
 	}
+	if o.quic != nil {
+		o.quic.close()
+	}
 	if o.sess != nil {
 		_ = o.sess.Close()
 	}
@@ -566,7 +613,12 @@ func (cm *codeManager) listenOffers(ctx context.Context, code string) {
 			return
 		}
 		var env signalEnvelope
-		if json.Unmarshal(plain, &env) != nil || env.Nonce == "" || env.SDP.Type != webrtc.SDPTypeOffer {
+		if json.Unmarshal(plain, &env) != nil || env.Nonce == "" {
+			return
+		}
+		wantQuic := !cm.disableQuic && env.Proto == p2pProtoICEQUIC && env.ICE != nil && env.ICE.Ufrag != ""
+		wantWebRTC := env.SDP != nil && env.SDP.Type == webrtc.SDPTypeOffer
+		if !wantQuic && !wantWebRTC {
 			return
 		}
 		seenMu.Lock()
@@ -577,11 +629,18 @@ func (cm *codeManager) listenOffers(ctx context.Context, code string) {
 		seenNonces[env.Nonce] = true
 		seenMu.Unlock()
 
+		if wantQuic {
+			go cm.acceptQuicOffer(ctx, roomID, key, env)
+			return
+		}
 		go cm.acceptOffer(ctx, roomID, key, env)
 	})
 }
 
 func (cm *codeManager) acceptOffer(ctx context.Context, roomID string, key [32]byte, env signalEnvelope) {
+	if env.SDP == nil {
+		return
+	}
 	api := cm.newWebRTCAPI()
 	pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: cm.iceServers})
 	if err != nil {
@@ -653,7 +712,7 @@ func (cm *codeManager) acceptOffer(ctx context.Context, roomID string, key [32]b
 		}
 	})
 
-	if err := pc.SetRemoteDescription(env.SDP); err != nil {
+	if err := pc.SetRemoteDescription(*env.SDP); err != nil {
 		cleanup()
 		return
 	}
@@ -680,7 +739,7 @@ func (cm *codeManager) acceptOffer(ctx context.Context, roomID string, key [32]b
 		cleanup()
 		return
 	}
-	rawEnv, _ := json.Marshal(signalEnvelope{Nonce: env.Nonce, SDP: *localDesc})
+	rawEnv, _ := json.Marshal(signalEnvelope{Nonce: env.Nonce, SDP: localDesc})
 	sealed, err := sealSignal(key, rawEnv)
 	if err != nil {
 		cleanup()
@@ -702,7 +761,9 @@ func (cm *codeManager) acceptOffer(ctx context.Context, roomID string, key [32]b
 	}()
 }
 
-// establishOutbound abre una sesión WebRTC + yamux hacia un receptor con el código indicado.
+// establishOutbound abre una sesión P2P directa hacia un receptor con el código indicado.
+// Envía oferta dual (ICE + QUIC HTTP/3 + RS-FEC como motor principal y SDP WebRTC como
+// respaldo transparente para versiones <= v2.5.1), sin retrasos extra de negociación.
 func (cm *codeManager) establishOutbound(ctx context.Context, rawCode string) (*p2pOutbound, error) {
 	code := normalizeShareCode(rawCode)
 	if code == "" {
@@ -711,81 +772,144 @@ func (cm *codeManager) establishOutbound(ctx context.Context, rawCode string) (*
 	roomID, key := deriveCodeKeys(code)
 	nonce := randomID(6)
 
-	api := cm.newWebRTCAPI()
-	pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: cm.iceServers})
-	if err != nil {
-		return nil, fmt.Errorf("no pude iniciar la conexión P2P: %w", err)
+	var (
+		iceAgent *ice.Agent
+		qSig     *iceQuicSignal
+		pc       *webrtc.PeerConnection
+		openCh   = make(chan datachannel.ReadWriteCloser, 1)
+		openErr  = make(chan error, 1)
+		iceFail  = make(chan struct{}, 1)
+		localSDP *webrtc.SessionDescription
+	)
+	cleanupAll := func() {
+		if iceAgent != nil {
+			_ = iceAgent.Close()
+		}
+		if pc != nil {
+			_ = pc.Close()
+		}
 	}
-	cleanupPC := func() { _ = pc.Close() }
 
-	dc, err := pc.CreateDataChannel("pasalo-mux", nil)
-	if err != nil {
-		cleanupPC()
-		return nil, err
-	}
-
-	openCh := make(chan datachannel.ReadWriteCloser, 1)
-	openErr := make(chan error, 1)
-	dc.OnOpen(func() {
-		raw, derr := dc.Detach()
-		if derr != nil {
-			select {
-			case openErr <- derr:
-			default:
+	// Preparar oferta ICE+QUIC y oferta WebRTC en paralelo.
+	var prepWG sync.WaitGroup
+	var qErr, wErr error
+	if !cm.disableQuic {
+		prepWG.Add(1)
+		go func() {
+			defer prepWG.Done()
+			ag, err := cm.newICEAgent()
+			if err != nil {
+				qErr = err
+				return
 			}
-			return
-		}
-		select {
-		case openCh <- raw:
-		default:
-			_ = raw.Close()
-		}
-	})
-
-	iceFailed := make(chan struct{}, 1)
-	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
-		if state == webrtc.ICEConnectionStateFailed {
-			select {
-			case iceFailed <- struct{}{}:
-			default:
+			sig, err := gatherICECandidates(ctx, ag, 2500*time.Millisecond)
+			if err != nil {
+				_ = ag.Close()
+				qErr = err
+				return
 			}
+			iceAgent = ag
+			qSig = &sig
+		}()
+	}
+
+	// Preparar oferta WebRTC de respaldo en paralelo para compatibilidad transparente con <= v2.5.1.
+	wantWebRTCFallback := cm.disableQuic || !cm.skipWebRTCFallback
+	if wantWebRTCFallback {
+		prepWG.Add(1)
+		go func() {
+			defer prepWG.Done()
+			api := cm.newWebRTCAPI()
+			p, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: cm.iceServers})
+			if err != nil {
+				wErr = err
+				return
+			}
+			dc, err := p.CreateDataChannel("pasalo-mux", nil)
+			if err != nil {
+				_ = p.Close()
+				wErr = err
+				return
+			}
+			dc.OnOpen(func() {
+				raw, derr := dc.Detach()
+				if derr != nil {
+					select {
+					case openErr <- derr:
+					default:
+					}
+					return
+				}
+				select {
+				case openCh <- raw:
+				default:
+					_ = raw.Close()
+				}
+			})
+			p.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
+				if state == webrtc.ICEConnectionStateFailed {
+					select {
+					case iceFail <- struct{}{}:
+					default:
+					}
+				}
+			})
+			offer, err := p.CreateOffer(nil)
+			if err != nil {
+				_ = p.Close()
+				wErr = err
+				return
+			}
+			gatherDone := webrtc.GatheringCompletePromise(p)
+			if err := p.SetLocalDescription(offer); err != nil {
+				_ = p.Close()
+				wErr = err
+				return
+			}
+			select {
+			case <-gatherDone:
+			case <-time.After(2500 * time.Millisecond):
+			case <-ctx.Done():
+				_ = p.Close()
+				wErr = ctx.Err()
+				return
+			}
+			ld := p.LocalDescription()
+			if ld == nil {
+				_ = p.Close()
+				wErr = errors.New("no pude preparar la oferta P2P")
+				return
+			}
+			pc = p
+			localSDP = ld
+		}()
+	}
+	prepWG.Wait()
+
+	if qSig == nil && localSDP == nil {
+		cleanupAll()
+		if qErr != nil {
+			return nil, fmt.Errorf("no pude iniciar la conexión P2P: %w", qErr)
 		}
-	})
-
-	offer, err := pc.CreateOffer(nil)
-	if err != nil {
-		cleanupPC()
-		return nil, err
-	}
-	gatherDone := webrtc.GatheringCompletePromise(pc)
-	if err := pc.SetLocalDescription(offer); err != nil {
-		cleanupPC()
-		return nil, err
-	}
-	select {
-	case <-gatherDone:
-	case <-time.After(3500 * time.Millisecond):
-	case <-ctx.Done():
-		cleanupPC()
-		return nil, ctx.Err()
+		return nil, fmt.Errorf("no pude iniciar la conexión P2P: %v", wErr)
 	}
 
-	localDesc := pc.LocalDescription()
-	if localDesc == nil {
-		cleanupPC()
-		return nil, errors.New("no pude preparar la oferta P2P")
+	env := signalEnvelope{Nonce: nonce, SDP: localSDP}
+	if qSig != nil {
+		env.Proto = p2pProtoICEQUIC
+		env.ICE = qSig
 	}
-	rawEnv, _ := json.Marshal(signalEnvelope{Nonce: nonce, SDP: *localDesc})
+	rawEnv, _ := json.Marshal(env)
 	sealed, err := sealSignal(key, rawEnv)
 	if err != nil {
-		cleanupPC()
+		cleanupAll()
 		return nil, err
 	}
 
 	// Suscribirse a la respuesta ANTES de publicar la oferta para evitar carreras.
 	ansCtx, ansCancel := context.WithCancel(ctx)
 	defer ansCancel()
-	ansCh := make(chan webrtc.SessionDescription, 1)
+	ansCh := make(chan signalEnvelope, 1)
 	go func() {
 		_ = cm.sig.subscribe(ansCtx, roomID+"-ans-"+nonce, 30*time.Second, func(payload string) {
 			plain, oerr := openSignal(key, payload)
@@ -793,11 +917,16 @@ func (cm *codeManager) establishOutbound(ctx context.Context, rawCode string) (*
 				return
 			}
 			var got signalEnvelope
-			if json.Unmarshal(plain, &got) != nil || got.Nonce != nonce || got.SDP.Type != webrtc.SDPTypeAnswer {
+			if json.Unmarshal(plain, &got) != nil || got.Nonce != nonce {
+				return
+			}
+			isQuicAns := got.Proto == p2pProtoICEQUIC && got.ICE != nil && got.ICE.Ufrag != ""
+			isWebRTCAns := got.SDP != nil && got.SDP.Type == webrtc.SDPTypeAnswer
+			if !isQuicAns && !isWebRTCAns {
 				return
 			}
 			select {
-			case ansCh <- got.SDP:
+			case ansCh <- got:
 				ansCancel()
 			default:
 			}
@@ -808,64 +937,99 @@ func (cm *codeManager) establishOutbound(ctx context.Context, rawCode string) (*
 	select {
 	case <-time.After(200 * time.Millisecond):
 	case <-ctx.Done():
-		cleanupPC()
+		cleanupAll()
 		return nil, ctx.Err()
 	}
 
 	if err := cm.sig.publish(ctx, roomID+"-req", sealed); err != nil {
-		cleanupPC()
+		cleanupAll()
 		return nil, fmt.Errorf("no pude contactar el servicio de códigos (revisa tu conexión a Internet): %v", err)
 	}
 
 	// Esperar respuesta del receptor (hasta 14s).
-	var answer webrtc.SessionDescription
+	var answer signalEnvelope
 	select {
 	case answer = <-ansCh:
 	case <-time.After(14 * time.Second):
-		cleanupPC()
+		cleanupAll()
 		return nil, fmt.Errorf("no respondió ningún equipo con el código «%s». Revisa que esté bien escrito y que la otra persona tenga abierta la pantalla Recibir", code)
 	case <-ctx.Done():
-		cleanupPC()
+		cleanupAll()
 		return nil, ctx.Err()
 	}
 
-	if err := pc.SetRemoteDescription(answer); err != nil {
-		cleanupPC()
-		return nil, fmt.Errorf("no pude completar el saludo con el otro equipo: %v", err)
-	}
-
-	// Esperar a que el túnel P2P directo (ICE + DTLS + DataChannel) quede abierto (hasta 14s).
-	var raw datachannel.ReadWriteCloser
-	select {
-	case raw = <-openCh:
-	case derr := <-openErr:
-		cleanupPC()
-		return nil, derr
-	case <-iceFailed:
-		cleanupPC()
-		return nil, errors.New("encontré el otro equipo, pero ambas redes bloquearon la conexión P2P directa (NAT estricto / doble datos móviles). Intenta que al menos uno use Wi-Fi normal o usa «Mis equipos» en Ajustes")
-	case <-time.After(14 * time.Second):
-		cleanupPC()
-		return nil, errors.New("encontré el otro equipo pero no se pudo abrir el túnel P2P directo (NAT o firewall estricto). Si ambos están con datos móviles, intenta con Wi-Fi normal o usa «Mis equipos» en Ajustes")
-	case <-ctx.Done():
-		cleanupPC()
-		return nil, ctx.Err()
-	}
-
-	conn := newDCConn(raw, "p2p-send", "p2p-recv")
-	sess, err := yamux.Client(conn, p2pYamuxConfig())
-	if err != nil {
-		_ = conn.Close()
-		cleanupPC()
-		return nil, err
-	}
-
+	var ob *p2pOutbound
 	monCtx, monCancel := context.WithCancel(context.Background())
-	ob := &p2pOutbound{
-		code:   code,
-		pc:     pc,
-		sess:   sess,
-		cancel: monCancel,
+
+	if answer.Proto == p2pProtoICEQUIC && answer.ICE != nil && iceAgent != nil {
+		// Receptor soporta ICE + QUIC HTTP/3 + RS-FEC: cerrar oferta WebRTC sin usar.
+		if pc != nil {
+			_ = pc.Close()
+			pc = nil
+		}
+		qo, qderr := dialQuicOutbound(ctx, iceAgent, answer.ICE, cm.app.cert, p2pQuicPoolSize)
+		if qderr != nil {
+			monCancel()
+			_ = iceAgent.Close()
+			return nil, qderr
+		}
+		ob = &p2pOutbound{
+			code:   code,
+			quic:   qo,
+			cancel: monCancel,
+		}
+	} else {
+		// Respaldo WebRTC clásico (receptor Pásalo <= v2.5.1).
+		if iceAgent != nil {
+			_ = iceAgent.Close()
+			iceAgent = nil
+		}
+		if pc == nil || answer.SDP == nil {
+			monCancel()
+			if pc != nil {
+				_ = pc.Close()
+			}
+			return nil, errors.New("el otro equipo respondió con un protocolo incompatible")
+		}
+		if err := pc.SetRemoteDescription(*answer.SDP); err != nil {
+			monCancel()
+			_ = pc.Close()
+			return nil, fmt.Errorf("no pude completar el saludo con el otro equipo: %v", err)
+		}
+		var raw datachannel.ReadWriteCloser
+		select {
+		case raw = <-openCh:
+		case derr := <-openErr:
+			monCancel()
+			_ = pc.Close()
+			return nil, derr
+		case <-iceFail:
+			monCancel()
+			_ = pc.Close()
+			return nil, errors.New("encontré el otro equipo, pero ambas redes bloquearon la conexión P2P directa (NAT estricto / doble datos móviles). Intenta que al menos uno use Wi-Fi normal o usa «Mis equipos» en Ajustes")
+		case <-time.After(14 * time.Second):
+			monCancel()
+			_ = pc.Close()
+			return nil, errors.New("encontré el otro equipo pero no se pudo abrir el túnel P2P directo (NAT o firewall estricto). Si ambos están con datos móviles, intenta con Wi-Fi normal o usa «Mis equipos» en Ajustes")
+		case <-ctx.Done():
+			monCancel()
+			_ = pc.Close()
+			return nil, ctx.Err()
+		}
+		conn := newDCConn(raw, "p2p-send", "p2p-recv")
+		sess, err := yamux.Client(conn, p2pYamuxConfig())
+		if err != nil {
+			monCancel()
+			_ = conn.Close()
+			_ = pc.Close()
+			return nil, err
+		}
+		ob = &p2pOutbound{
+			code:   code,
+			pc:     pc,
+			sess:   sess,
+			cancel: monCancel,
+		}
 	}
 
 	cm.mu.Lock()
@@ -876,69 +1040,149 @@ func (cm *codeManager) establishOutbound(ctx context.Context, rawCode string) (*
 		cm.closeOutbound(old)
 	}
 
-	// Mantener visible el dispositivo mientras la sesión yamux siga viva.
+	// Mantener visible el dispositivo y actualizar su ruta/latencia mientras la sesión siga viva.
 	go cm.monitorOutbound(monCtx, ob)
 	return ob, nil
 }
 
 func (cm *codeManager) monitorOutbound(ctx context.Context, ob *p2pOutbound) {
-	tick := time.NewTicker(5 * time.Second)
+	var closeCh <-chan struct{}
+	if ob.quic != nil {
+		closeCh = ob.quic.closedCh
+	} else if ob.sess != nil {
+		closeCh = ob.sess.CloseChan()
+	}
+	tick := time.NewTicker(4 * time.Second)
 	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ob.sess.CloseChan():
+		case <-closeCh:
 			return
 		case <-tick.C:
-			if ob.sess.IsClosed() {
+			if ob.isClosed() {
 				return
 			}
 			cm.mu.Lock()
 			devID := ob.devID
 			cm.mu.Unlock()
+			route := ob.routeSummary()
 			if devID != "" {
+				changed := false
 				cm.app.mu.Lock()
 				if d, ok := cm.app.devices[devID]; ok && d.P2PCode == ob.code {
 					d.LastSeen = time.Now()
+					if route != "" && d.Route != route {
+						d.Route = route
+						changed = true
+					}
 				}
 				cm.app.mu.Unlock()
+				if changed {
+					cm.app.touch()
+				}
 			}
 		}
 	}
 }
 
-// dialContextFor devuelve un DialContext que abre streams sobre el túnel WebRTC+yamux
-// asociado al código; si el túnel se cayó (p. ej. corte de Wi-Fi en un envío de 2 TB),
-// intenta renegociar automáticamente sobre el mismo código.
-func (cm *codeManager) dialContextFor(code string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+func (cm *codeManager) routeFor(code string) string {
 	norm := normalizeShareCode(code)
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		cm.mu.Lock()
-		ob := cm.outbounds[norm]
-		cm.mu.Unlock()
-		if ob != nil && ob.sess != nil && !ob.sess.IsClosed() {
-			if st, err := ob.sess.OpenStream(); err == nil {
-				return st, nil
+	cm.mu.Lock()
+	ob := cm.outbounds[norm]
+	cm.mu.Unlock()
+	if ob == nil {
+		return ""
+	}
+	return ob.routeSummary()
+}
+
+// p2pRoundTripper enruta peticiones HTTP por el túnel P2P activo (QUIC HTTP/3 + RS-FEC
+// o WebRTC+yamux de respaldo) y renegocia automáticamente si el túnel se cae a mitad
+// de un envío grande.
+type p2pRoundTripper struct {
+	cm         *codeManager
+	code       string
+	verify     func(fp string) error
+	clientCert tls.Certificate
+
+	mu          sync.Mutex
+	legacyOb    *p2pOutbound
+	legacyTrans *http.Transport
+}
+
+func (rt *p2pRoundTripper) getOutbound(ctx context.Context) (*p2pOutbound, error) {
+	rt.cm.mu.Lock()
+	ob := rt.cm.outbounds[rt.code]
+	rt.cm.mu.Unlock()
+	if ob != nil && !ob.isClosed() {
+		return ob, nil
+	}
+	// Reconectar bajo lock para no abrir múltiples ofertas simultáneas desde los workers.
+	rt.cm.dialMu.Lock()
+	defer rt.cm.dialMu.Unlock()
+	rt.cm.mu.Lock()
+	ob = rt.cm.outbounds[rt.code]
+	rt.cm.mu.Unlock()
+	if ob != nil && !ob.isClosed() {
+		return ob, nil
+	}
+	return rt.cm.establishOutbound(ctx, rt.code)
+}
+
+func (rt *p2pRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	ob, err := rt.getOutbound(req.Context())
+	if err != nil {
+		return nil, err
+	}
+	if ob.quic != nil {
+		if rt.verify != nil {
+			if verr := rt.verify(ob.quic.peerFP); verr != nil {
+				return nil, verr
 			}
 		}
-		// Reconectar bajo lock para no abrir múltiples ofertas simultáneas desde los 4 workers.
-		cm.dialMu.Lock()
-		defer cm.dialMu.Unlock()
-		cm.mu.Lock()
-		ob = cm.outbounds[norm]
-		cm.mu.Unlock()
-		if ob != nil && ob.sess != nil && !ob.sess.IsClosed() {
-			if st, err := ob.sess.OpenStream(); err == nil {
-				return st, nil
+		return ob.quic.RoundTrip(req)
+	}
+	// Respaldo WebRTC + yamux + HTTPS/1.1
+	rt.mu.Lock()
+	tr := rt.legacyTrans
+	if tr == nil || rt.legacyOb != ob {
+		if tr != nil {
+			tr.CloseIdleConnections()
+		}
+		curOb := ob
+		cl := withClientCert(newPeerClientWithDialer(rt.verify, func(ctx context.Context, _, _ string) (net.Conn, error) {
+			if curOb.sess == nil || curOb.sess.IsClosed() {
+				return nil, net.ErrClosed
 			}
-		}
-		var err error
-		ob, err = cm.establishOutbound(ctx, norm)
-		if err != nil {
-			return nil, err
-		}
-		return ob.sess.OpenStream()
+			return curOb.sess.OpenStream()
+		}), rt.clientCert)
+		tr = cl.Transport.(*http.Transport)
+		rt.legacyOb = curOb
+		rt.legacyTrans = tr
+	}
+	rt.mu.Unlock()
+	return tr.RoundTrip(req)
+}
+
+func (rt *p2pRoundTripper) CloseIdleConnections() {
+	rt.mu.Lock()
+	tr := rt.legacyTrans
+	rt.mu.Unlock()
+	if tr != nil {
+		tr.CloseIdleConnections()
+	}
+}
+
+func (cm *codeManager) httpClientFor(code string, verify func(fp string) error, clientCert tls.Certificate) *http.Client {
+	return &http.Client{
+		Transport: &p2pRoundTripper{
+			cm:         cm,
+			code:       normalizeShareCode(code),
+			verify:     verify,
+			clientCert: clientCert,
+		},
 	}
 }
 
@@ -961,7 +1205,7 @@ func (a *App) connectByCode(rawCode string) (*Device, error) {
 	}
 
 	var fp string
-	cl := newPeerClientWithDialer(func(got string) error { fp = got; return nil }, a.p2p.dialContextFor(code))
+	cl := a.p2p.httpClientFor(code, func(got string) error { fp = got; return nil }, a.cert)
 	defer cl.CloseIdleConnections()
 
 	pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
@@ -1000,6 +1244,7 @@ func (a *App) connectByCode(rawCode string) (*Device, error) {
 		Manual:  true,
 		Remote:  true,
 		P2PCode: code,
+		Route:   ob.routeSummary(),
 	}
 	a.seenDevice(dev)
 	return dev, nil

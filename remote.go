@@ -581,6 +581,51 @@ func shouldProbeRemotePeer(p *ipnstate.PeerStatus, now time.Time) bool {
 	return p.LastSeen.IsZero() || now.Sub(p.LastSeen) < 24*time.Hour
 }
 
+// peerRouteInfo consulta el estado actual de Tailscale para indicar si el enlace
+// hacia ese equipo es directo (UDP WireGuard) o pasa por un relé DERP (más lento).
+func (rm *remoteManager) peerRouteInfo(ip string) (route string, warn bool) {
+	rm.mu.Lock()
+	lc := rm.lc
+	connected := rm.view.State == "connected" && rm.srv != nil
+	rm.mu.Unlock()
+	if !connected || lc == nil || ip == "" {
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	st, err := lc.Status(ctx)
+	if err != nil || st == nil {
+		return "", false
+	}
+	for _, p := range st.Peer {
+		if p == nil {
+			continue
+		}
+		for _, a := range p.TailscaleIPs {
+			if a.String() == ip {
+				return formatTailscalePeerRoute(p)
+			}
+		}
+	}
+	return "", false
+}
+
+func formatTailscalePeerRoute(p *ipnstate.PeerStatus) (string, bool) {
+	if p == nil {
+		return "", false
+	}
+	if strings.TrimSpace(p.CurAddr) != "" {
+		return "Tailscale directo", false
+	}
+	if strings.TrimSpace(p.PeerRelay) != "" {
+		return "Tailscale relé P2P", false
+	}
+	if r := strings.TrimSpace(p.Relay); r != "" {
+		return "Relé DERP (" + strings.ToUpper(r) + ") · más lento", true
+	}
+	return "Tailscale", false
+}
+
 // scanPeers consulta los equipos de la red remota y descubre cuáles tienen Pásalo
 // abierto en modo Recibir (sin necesidad de escribir IP).
 func (rm *remoteManager) scanPeers(force bool) {
@@ -632,14 +677,17 @@ func (rm *remoteManager) scanPeers(force bool) {
 					return
 				}
 				if pr.info.Receiving {
+					route, warn := rm.peerRouteInfo(ip)
 					rm.app.seenDevice(&Device{
-						ID:     pr.info.ID,
-						Name:   cleanName(pr.info.Name),
-						OS:     pr.info.OS,
-						Addr:   ip,
-						Port:   pr.port,
-						FP:     pr.fp,
-						Remote: true,
+						ID:        pr.info.ID,
+						Name:      cleanName(pr.info.Name),
+						OS:        pr.info.OS,
+						Addr:      ip,
+						Port:      pr.port,
+						FP:        pr.fp,
+						Remote:    true,
+						Route:     route,
+						RouteWarn: warn,
 					})
 				} else {
 					// Si dejó de recibir en remoto (y no está en LAN), quitarlo

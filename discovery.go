@@ -192,7 +192,7 @@ func (a *App) seenDevice(d *Device) {
 	}
 	a.devices[d.ID] = d
 	a.mu.Unlock()
-	if !existed || old.Name != d.Name || old.Addr != d.Addr || old.Port != d.Port || old.Remote != d.Remote {
+	if !existed || old.Name != d.Name || old.Addr != d.Addr || old.Port != d.Port || old.Remote != d.Remote || old.Route != d.Route || old.RouteWarn != d.RouteWarn {
 		a.touch()
 	}
 }

@@ -109,6 +109,7 @@ type offerReq struct {
 
 type offerResp struct {
 	Session   string         `json:"session"`
+	Proto     int            `json:"proto,omitempty"`
 	ChunkSize int64          `json:"chunkSize,omitempty"`
 	Completed []int          `json:"completed,omitempty"`
 	ChunkBits map[int]string `json:"chunkBits,omitempty"`
@@ -380,8 +381,23 @@ func (a *App) handleOffer(w http.ResponseWriter, r *http.Request) {
 	// Si había una sesión anterior colgada con la misma TransferKey, cerrarla limpiamente
 	// para liberar descriptores de archivos .part antes de continuar.
 	var superseded []*recvSession
+	recvRoute := "Wi-Fi / LAN local"
+	recvWarn := false
+	if r.ProtoMajor == 3 {
+		recvRoute = "P2P QUIC directo"
+	} else if host == "Por código P2P" {
+		recvRoute = "P2P WebRTC"
+	} else if isTailscaleHost(host) {
+		recvRoute = "Tailscale"
+		if a.remote != nil {
+			if rt, warn := a.remote.peerRouteInfo(host); rt != "" {
+				recvRoute = rt
+				recvWarn = warn
+			}
+		}
+	}
 	t := &Transfer{
-		ID: randomID(6), Dir: "recv", Peer: peerName, Status: "active",
+		ID: randomID(6), Dir: "recv", Peer: peerName, Status: "active", Route: recvRoute, RouteWarn: recvWarn,
 		Total: total, Files: len(req.Files), Dest: dest, Started: time.Now(),
 	}
 	t.done.Store(alreadyBytes)
@@ -421,6 +437,7 @@ func (a *App) handleOffer(w http.ResponseWriter, r *http.Request) {
 	completed, chunkBits := s.statusSnapshot()
 	writeJSON(w, 200, offerResp{
 		Session:   s.id,
+		Proto:     protocolVersion,
 		ChunkSize: chunkSize,
 		Completed: completed,
 		ChunkBits: chunkBits,
@@ -434,25 +451,30 @@ func (a *App) session(id string) *recvSession {
 }
 
 type activityReader struct {
-	r       io.Reader
-	s       *recvSession
-	rc      *http.ResponseController
-	t       *Transfer
-	a       *App
-	written int64
+	r            io.Reader
+	s            *recvSession
+	rc           *http.ResponseController
+	t            *Transfer
+	a            *App
+	written      int64
+	lastDeadline time.Time
 }
 
 func (ar *activityReader) Read(p []byte) (int, error) {
 	if ar.t.canceled.Load() {
 		return 0, errCanceled
 	}
-	_ = ar.rc.SetReadDeadline(time.Now().Add(idleReadLimit))
+	now := time.Now()
+	if ar.lastDeadline.IsZero() || now.Sub(ar.lastDeadline) >= time.Second {
+		_ = ar.rc.SetReadDeadline(now.Add(idleReadLimit))
+		ar.lastDeadline = now
+	}
 	n, err := ar.r.Read(p)
 	if n > 0 {
 		ar.written += int64(n)
 		ar.t.done.Add(int64(n))
 		ar.s.bump()
-		ar.a.touch()
+		ar.a.touchProgress()
 	}
 	return n, err
 }
@@ -894,8 +916,10 @@ func newPeerClientWithDialer(verify func(fp string) error, dialFn func(ctx conte
 		TLSNextProto:        map[string]func(string, *tls.Conn) http.RoundTripper{},
 		DialContext:         dialFn,
 		TLSHandshakeTimeout: 20 * time.Second,
-		MaxIdleConnsPerHost: 8,
-		MaxConnsPerHost:     8,
+		WriteBufferSize:     256 << 10,
+		ReadBufferSize:      256 << 10,
+		MaxIdleConnsPerHost: 16,
+		MaxConnsPerHost:     16,
 		IdleConnTimeout:     60 * time.Second,
 		DisableCompression:  true,
 	}
@@ -932,7 +956,7 @@ func (a *App) peerClientFor(dev Device) *http.Client {
 		return nil
 	}
 	if dev.P2PCode != "" && a.p2p != nil {
-		return withClientCert(newPeerClientWithDialer(verify, a.p2p.dialContextFor(dev.P2PCode)), a.cert)
+		return a.p2p.httpClientFor(dev.P2PCode, verify, a.cert)
 	}
 	if a.remote != nil && a.remote.connected() && (dev.Remote || isTailscaleHost(dev.Addr)) {
 		return withClientCert(newPeerClientWithDialer(verify, a.remote.dialContext), a.cert)
@@ -1014,7 +1038,7 @@ func (p *progressReader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
 	if n > 0 {
 		p.t.done.Add(int64(n))
-		p.a.touch()
+		p.a.touchProgress()
 		if p.ctx != nil {
 			p.a.throttle(p.ctx, n)
 		}
@@ -1048,7 +1072,8 @@ func (a *App) startSend(deviceID string) (*Transfer, error) {
 	}
 	t := &Transfer{
 		ID: randomID(6), Dir: "send", Peer: devCopy.Name, DeviceID: devCopy.ID,
-		Status: "preparing", Started: time.Now(), cancel: cancel, items: items, peerDev: devCopy,
+		Status: "preparing", Route: devCopy.Route, RouteWarn: devCopy.RouteWarn,
+		Started: time.Now(), cancel: cancel, items: items, peerDev: devCopy,
 	}
 	a.addTransferLocked(t)
 	a.mu.Unlock()
@@ -1141,6 +1166,24 @@ func (a *App) resumeTransfer(id string) error {
 	return nil
 }
 
+func (a *App) resolveTransferRoute(dev Device) (string, bool) {
+	if dev.P2PCode != "" && a.p2p != nil {
+		if rt := a.p2p.routeFor(dev.P2PCode); rt != "" {
+			return rt, false
+		}
+		return "Por código P2P", false
+	}
+	if dev.Remote || isTailscaleHost(dev.Addr) {
+		if a.remote != nil {
+			if rt, warn := a.remote.peerRouteInfo(dev.Addr); rt != "" {
+				return rt, warn
+			}
+		}
+		return "Tailscale", false
+	}
+	return "Wi-Fi / LAN local", false
+}
+
 func (a *App) runSend(ctx context.Context, t *Transfer, dev Device, items []*FileItem) {
 	files, _, err := expandSelection(items)
 	if err != nil {
@@ -1155,9 +1198,11 @@ func (a *App) runSend(ctx context.Context, t *Transfer, dev Device, items []*Fil
 	for _, f := range files {
 		total += f.size
 	}
+	route, routeWarn := a.resolveTransferRoute(dev)
 	a.mu.Lock()
 	t.Total, t.Files = total, len(files)
 	t.Status = "waiting"
+	t.Route, t.RouteWarn = route, routeWarn
 	a.mu.Unlock()
 	a.touch()
 
@@ -1189,8 +1234,14 @@ func (a *App) runSend(ctx context.Context, t *Transfer, dev Device, items []*Fil
 		}
 	}
 
+	isWAN := dev.Remote || dev.P2PCode != ""
+	chunkSize := transferChunkSize
+	if isWAN && transferChunkSize == defaultChunkSize {
+		chunkSize = wanChunkSize
+	}
+
 	self := a.selfInfo()
-	offer := offerReq{From: self, ChunkSize: transferChunkSize}
+	offer := offerReq{From: self, ChunkSize: chunkSize}
 	for _, f := range files {
 		offer.Files = append(offer.Files, offerFile{Name: f.rel, Size: f.size, MTime: f.mtime})
 	}
@@ -1202,15 +1253,44 @@ func (a *App) runSend(ctx context.Context, t *Transfer, dev Device, items []*Fil
 		return
 	}
 	session = or.Session
+	route, routeWarn = a.resolveTransferRoute(dev)
 	a.mu.Lock()
 	t.Status = "active"
+	t.Route, t.RouteWarn = route, routeWarn
 	t.cancelHook = func() { postCancel(client, base, session) }
 	a.mu.Unlock()
 	a.touch()
 
+	// Actualizar ruta/latencia/FEC en vivo durante envíos WAN/P2P.
+	routeDone := make(chan struct{})
+	if isWAN {
+		go func() {
+			tk := time.NewTicker(2 * time.Second)
+			defer tk.Stop()
+			for {
+				select {
+				case <-routeDone:
+					return
+				case <-ctx.Done():
+					return
+				case <-tk.C:
+					rt, warn := a.resolveTransferRoute(dev)
+					a.mu.Lock()
+					changed := t.Route != rt || t.RouteWarn != warn
+					t.Route, t.RouteWarn = rt, warn
+					a.mu.Unlock()
+					if changed {
+						a.touchProgress()
+					}
+				}
+			}
+		}()
+	}
+	defer close(routeDone)
+
 	if or.ChunkSize > 0 {
-		if err := a.runSendV2(ctx, client, base, offer, or, files, t); err != nil {
-			// En v2 no enviamos /cancel en fallos de red para conservar el progreso parcial.
+		if err := a.runSendV2(ctx, client, base, offer, or, files, isWAN, t); err != nil {
+			// En v2/v3 no enviamos /cancel en fallos de red para conservar el progreso parcial.
 			fail(err, false)
 			return
 		}

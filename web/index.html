@@ -255,6 +255,7 @@ try {
             </div>
             <h3 id="tpTitle"></h3>
             <p class="sub" id="tpSub"></p>
+            <div class="route-pill" id="tpRoute" hidden></div>
             <div class="progress" id="tpProg"><div class="bar" id="tpBar"></div></div>
             <div class="tp-stats">
               <span class="pct" id="tpPct"></span>
@@ -307,7 +308,7 @@ try {
       <div class="card rx-active is-recv" id="rxActive" hidden>
         <span class="fi down"><svg class="ic"><use href="icons.svg#i-arrow-down-to-line"/></svg></span>
         <div class="grow">
-          <div class="l1"><b id="raTitle"></b><span class="pill busy" id="raPct"></span></div>
+          <div class="l1"><b id="raTitle"></b><span class="pill busy" id="raPct"></span><span class="route-pill sm" id="raRoute" hidden></span></div>
           <div class="progress"><div class="bar" id="raBar"></div></div>
           <div class="l2"><span id="raFile"></span><span id="raSpeed"></span></div>
         </div>

@@ -614,25 +614,23 @@ function updateDevice(b, d) {
   const wantCode = !!d.p2pCode;
   const wantRemote = !!d.remote && !wantCode;
   const wantManual = !!d.manual && !wantRemote && !wantCode;
-  const tagText = wantCode ? "Por código P2P" : wantRemote ? "Por Internet" : wantManual ? "por IP" : "";
-  const curTag = $(".tag-remote, .tag-manual", nameEl)?.textContent || "";
-  if (nameEl.firstChild?.nodeValue !== label || curTag !== tagText) {
+  const tagText = wantCode ? "Por código P2P" : wantRemote ? (d.routeWarn ? "Internet · Relé" : "Por Internet") : wantManual ? "por IP" : "";
+  const tagCls = wantRemote && d.routeWarn ? "tag-warn" : (wantCode || wantRemote) ? "tag-remote" : "tag-manual";
+  const curEl = $(".tag-remote, .tag-manual, .tag-warn", nameEl);
+  const curTag = curEl?.textContent || "";
+  const curCls = curEl?.className || "";
+  if (nameEl.firstChild?.nodeValue !== label || curTag !== tagText || (tagText && curCls !== tagCls)) {
     nameEl.textContent = label;
-    if (wantCode || wantRemote) {
+    if (tagText) {
       const t = document.createElement("span");
-      t.className = "tag-remote";
-      t.textContent = tagText;
-      nameEl.append(t);
-    } else if (wantManual) {
-      const t = document.createElement("span");
-      t.className = "tag-manual";
+      t.className = tagCls;
       t.textContent = tagText;
       nameEl.append(t);
     }
   }
   const baseMeta = wantCode ? "Código: " + d.p2pCode : d.addr;
   const peerOS = osLabel(d.os);
-  setText($(".meta", b), peerOS ? `${baseMeta} · ${peerOS}` : baseMeta);
+  setText($(".meta", b), [baseMeta, d.route || "", peerOS].filter(Boolean).join(" · "));
 }
 async function sendTo(deviceId) {
   if (!st.selection.length) {
@@ -751,6 +749,17 @@ function renderSendPanel(t) {
   setText($("#tpTitle"), T[0]);
   setText($("#tpSub"), T[1]);
 
+  const rtEl = $("#tpRoute");
+  const showRoute = !!t.route && (t.status === "waiting" || t.status === "active" || t.status === "reconnecting" || t.status === "paused" || t.status === "done");
+  setHidden(rtEl, !showRoute);
+  if (showRoute && rtEl) {
+    rtEl.className = "route-pill" + (t.routeWarn ? " is-warn" : "");
+    setText(rtEl, t.route);
+    rtEl.title = t.routeWarn
+      ? "La red bloqueó la ruta directa y el tráfico pasa por un servidor relé. Prueba usar Código P2P o cambiar de Wi-Fi/VPN."
+      : "Ruta directa cifrada de extremo a extremo";
+  }
+
   const showProg = t.status === "preparing" || t.status === "waiting" || t.status === "active" || t.status === "reconnecting" || t.status === "paused" || t.status === "done";
   const indet = t.status === "preparing" || t.status === "waiting" || ((t.status === "active" || t.status === "reconnecting") && !t.total);
   $("#tpProg").classList.toggle("indet", indet);
@@ -845,6 +854,15 @@ function renderReceive() {
     $("#rxActive").dataset.id = live.id;
     setText($("#raTitle"), "Recibiendo de " + (live.peer || "otro equipo"));
     setText($("#raPct"), pct + "%");
+    const raRt = $("#raRoute");
+    setHidden(raRt, !live.route);
+    if (live.route && raRt) {
+      raRt.className = "route-pill sm" + (live.routeWarn ? " is-warn" : "");
+      setText(raRt, live.route);
+      raRt.title = live.routeWarn
+        ? "Conexión por relé (más lenta que directa). Prueba Código P2P o revisa firewall/VPN."
+        : "Ruta de conexión";
+    }
     $("#raBar").style.transform = `scaleX(${live.total ? live.done / live.total : 0})`;
     setText($("#raFile"), `${live.current ? live.current + " · " : ""}${fmtBytes(live.done)} de ${fmtBytes(live.total)}`);
     setText($("#raSpeed"), live.speed > 0 ? `${fmtBytes(live.speed)}/s · faltan ${fmtEta(live.eta)}` : "");

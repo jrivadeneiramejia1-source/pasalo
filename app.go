@@ -52,8 +52,9 @@ type App struct {
 	openSeq  int
 	openMode string
 
-	subMu sync.Mutex
-	subs  map[chan struct{}]struct{}
+	subMu       sync.Mutex
+	subs        map[chan struct{}]struct{}
+	lastTouchNS atomic.Int64
 
 	nudge    chan struct{}
 	disc     *Discovery
@@ -108,16 +109,18 @@ type FileItem struct {
 }
 
 type Device struct {
-	ID       string    `json:"id"`
-	Name     string    `json:"name"`
-	OS       string    `json:"os"`
-	Addr     string    `json:"addr"`
-	Port     int       `json:"port"`
-	FP       string    `json:"-"`
-	Manual   bool      `json:"manual"`
-	Remote   bool      `json:"remote,omitempty"`
-	P2PCode  string    `json:"p2pCode,omitempty"`
-	LastSeen time.Time `json:"-"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	OS        string    `json:"os"`
+	Addr      string    `json:"addr"`
+	Port      int       `json:"port"`
+	FP        string    `json:"-"`
+	Manual    bool      `json:"manual"`
+	Remote    bool      `json:"remote,omitempty"`
+	P2PCode   string    `json:"p2pCode,omitempty"`
+	Route     string    `json:"route,omitempty"`
+	RouteWarn bool      `json:"routeWarn,omitempty"`
+	LastSeen  time.Time `json:"-"`
 }
 
 type Incoming struct {
@@ -140,6 +143,8 @@ type Transfer struct {
 	DeviceID   string
 	Status     string // preparing | waiting | active | reconnecting | paused | done | error | canceled | rejected
 	Err        string
+	Route      string
+	RouteWarn  bool
 	Total      int64
 	Files      int
 	Current    string
@@ -169,6 +174,8 @@ type TransferView struct {
 	DeviceID     string    `json:"deviceId,omitempty"`
 	Status       string    `json:"status"`
 	Err          string    `json:"err,omitempty"`
+	Route        string    `json:"route,omitempty"`
+	RouteWarn    bool      `json:"routeWarn,omitempty"`
 	Total        int64     `json:"total"`
 	Done         int64     `json:"done"`
 	Files        int       `json:"files"`
@@ -265,6 +272,19 @@ func (a *App) touch() {
 		}
 	}
 	a.subMu.Unlock()
+}
+
+// touchProgress notifica cambios de progreso de transferencia como máximo cada 80 ms,
+// evitando contención en subMu cuando varios hilos leen/escriben a alta velocidad.
+func (a *App) touchProgress() {
+	now := time.Now().UnixNano()
+	prev := a.lastTouchNS.Load()
+	if now-prev < int64(80*time.Millisecond) {
+		return
+	}
+	if a.lastTouchNS.CompareAndSwap(prev, now) {
+		a.touch()
+	}
 }
 
 func (a *App) subscribe() (chan struct{}, func()) {
@@ -520,6 +540,7 @@ func (t *Transfer) view(now time.Time) TransferView {
 	}
 	v := TransferView{
 		ID: t.ID, Dir: t.Dir, Peer: t.Peer, DeviceID: t.DeviceID, Status: t.Status, Err: t.Err,
+		Route: t.Route, RouteWarn: t.RouteWarn,
 		Total: t.Total, Done: done, Files: t.Files, FilesDone: int(t.filesDone.Load()),
 		Current: t.Current, Speed: t.speed, SpeedHistory: hist, ETA: eta,
 		Started: t.Started.UnixMilli(), Dest: t.Dest,

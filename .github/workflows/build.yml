@@ -28,7 +28,7 @@ jobs:
       - name: Compilar para Windows y macOS
         run: |
           mkdir -p dist
-          VER="2.5.1"
+          VER="2.6.0"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
           fi
@@ -75,7 +75,7 @@ jobs:
             gh release upload "${TAG}" "${ASSETS[@]}" --clobber
           else
             gh release create "${TAG}" "${ASSETS[@]}" \
-              --title "Pásalo ${TAG} — Corrección de red/IP en Celular QR, selector de adaptador y diagnóstico Wi-Fi/Firewall" \
+              --title "Pásalo ${TAG} — Motor turbo entre redes (ICE + QUIC HTTP/3 + RS-FEC adaptativo + Zstd + 1-RTT)" \
               --notes-file - <<'NOTES'
           ## Descargar Pásalo
 
@@ -83,10 +83,11 @@ jobs:
           - **Mac Apple Silicon (M1 / M2 / M3 / M4):** descarga **`Pasalo-macos-apple-silicon.zip`** (`Pasalo.app`).
           - **Mac Intel:** descarga **`Pasalo-macos-intel.zip`** (`Pasalo.app`).
 
-          ### Correcciones y mejoras en v2.5.1
-          - **Detección exacta de la IP Wi-Fi activa (`defaultOutboundIP`):** consulta la tabla de rutas del sistema para elegir siempre la IP real de tu Wi-Fi/LAN en lugar de adaptadores virtuales (VirtualBox `192.168.56.x`, macOS `bridge100` `192.168.64.x`, WSL/Docker, Tailscale/VPN).
-          - **Selector de red/IP en Celular QR:** si tu equipo tiene varias interfaces (Wi-Fi, Ethernet, Tailscale), puedes tocar otra dirección y el código QR se regenera al instante.
-          - **Soporte de barra final (`/s/<token>/`) y enlace explícito IPv4 (`0.0.0.0`):** evita el error 404 en escáneres QR que añaden `/` al final y mejora compatibilidad de subida en navegadores móviles.
-          - **Indicador «Celular conectado» + botones de diagnóstico:** muestra en vivo cuando el celular abre el portal, añade botón **Probar aquí** y accesos directos a **Ajustes de Wi-Fi (Red privada)** y **Firewall**.
+          ### Novedades de velocidad entre redes en v2.6.0
+          - **Nuevo motor P2P directo ICE + QUIC HTTP/3 (4 carriles paralelos):** reemplaza el cuello de botella de WebRTC/SCTP + yamux + doble cifrado por 4 conexiones QUIC HTTP/3 nativas (TLS 1.3 con verificación SHA-256 y mTLS para Equipos de confianza) multiplexadas sobre un solo socket UDP con búferes ampliados hasta **7 MiB** (soluciona el límite de 64 KiB de Windows). Mantiene **compatibilidad automática** con versiones anteriores (`<= v2.5.1`).
+          - **Corrección adaptativa de pérdida de paquetes (RS-FEC Reed-Solomon):** recupera paquetes perdidos en redes Wi-Fi/móviles/inter-ciudad en **0 RTT** (hasta **9x–53x** más rápido en enlaces con latencia y pérdida), mientras se desactiva automáticamente (`0%` sobrecarga) en redes limpias.
+          - **Compresión inteligente Zstd al vuelo (Protocolo v3):** comprime automáticamente documentos, código, JSON y logs en envíos WAN (saltando al instante fotos, videos y `.zip` ya comprimidos).
+          - **Envío de archivos pequeños en 1 RTT (`X-Finalize: 1`) + 8/12 hilos paralelos WAN:** elimina el viaje extra por archivo en carpetas con muchos archivos pequeños y reduce el tamaño de bloque WAN a **1 MiB** para saturar la conexión al instante.
+          - **Diagnóstico de ruta en vivo:** muestra en tiempo real si estás conectado por **`QUIC directo · ms · FEC`**, **`Tailscale directo`** o si tu red obligó a pasar por un **`Relé DERP · más lento`** con aviso visual.
           NOTES
           fi

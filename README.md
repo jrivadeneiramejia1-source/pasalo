@@ -1,10 +1,10 @@
 # Pásalo
 
 Pasa archivos, carpetas (incluso de más de 2 TB) y texto rápido entre computadores **Windows, Mac y celulares (iPhone/Android)**:
-- **En distintos Wi-Fi o ciudades SIN CUENTAS (ej. Bogotá ↔ Riohacha):** quien recibe abre **Recibir** y obtiene un código corto (ej. `482-sol-mar`). Se lo pasa por WhatsApp a quien envía, este lo escribe en **Enviar → Conectar** y listo: conexión **P2P directa cifrada (WebRTC + yamux + TLS)** sin crear cuentas ni instalar nada aparte.
+- **En distintos Wi-Fi o ciudades SIN CUENTAS (ej. Bogotá ↔ Riohacha):** quien recibe abre **Recibir** y obtiene un código corto (ej. `482-sol-mar`). Se lo pasa por WhatsApp a quien envía, este lo escribe en **Enviar → Conectar** y listo: conexión **P2P directa cifrada (ICE + QUIC HTTP/3 con 4 carriles paralelos + RS-FEC adaptativo + TLS 1.3)** y respaldo automático WebRTC para versiones anteriores, sin crear cuentas ni instalar nada aparte.
 - **Con iPhone, Android o PC sin Pásalo (Celular QR):** activa **Celular QR** en el mismo Wi-Fi, escanea el QR con la cámara y sube fotos/videos en calidad original o descarga archivos (o un `.zip` al vuelo) directo desde el navegador.
 - **En el mismo Wi-Fi o cable:** aparecen solos automáticamente sin internet ni servidor, con **Equipos de confianza** (auto-aceptar por certificado TLS) y **texto/enlaces rápidos**.
-- **Mis propios equipos (Tailscale opcional en Ajustes):** si quieres tener tus propios PCs o Mac vinculados siempre sin escribir código.
+- **Mis propios equipos (Tailscale opcional en Ajustes):** si quieres tener tus propios PCs o Mac vinculados siempre sin escribir código, con diagnóstico en vivo de ruta directa vs relé DERP.
 
 ## Cómo se usa
 
@@ -59,12 +59,13 @@ Si no aparece el otro equipo: escribir su dirección en *¿No aparece? Conéctal
 | Qué | Detalle |
 |---|---|
 | Búsqueda local | UDP en la red local, puerto 47625. Solo anuncia el equipo mientras está en modo **Recibir**; solo busca mientras la pantalla **Enviar** está abierta. |
-| Conexión por Internet | Motor **Tailscale (`tsnet`) embebido** dentro de `Pasalo.exe` (WireGuard P2P en espacio de usuario, sin permisos de administrador ni programas externos). Descubre automáticamente tus equipos remotos en modo **Recibir** y siempre prefiere Wi-Fi local si están en la misma red. |
-| Transferencia (>2 TB) | HTTPS (TLS 1.2+) en puerto TCP 47625 (hasta 47634) con certificado propio verificado por huella SHA-256. Protocolo v2 por **bloques de 8 MiB en paralelo (4 hilos)**, verificación **SHA-256 por cada bloque**, **reanudación persistente** tras cortes o reinicios, reconexión automática, chequeo de espacio libre en disco y prevención de suspensión de Windows (`SetThreadExecutionState`). |
-| Seguridad al recibir | Solo acepta si está en modo **Recibir**; por defecto pide confirmación (auto-aprueba reanudaciones de transferencias ya aceptadas); ignora rutas con `..`, nombres reservados de Windows y nunca pisa archivos (agrega ` (1)`). |
-| Interfaz | Página local en `127.0.0.1:47611` con token; la ventana es WebView2. Nada de la interfaz sale del equipo. |
+| Conexión por código P2P | Túnel directo **ICE + QUIC HTTP/3** (4 conexiones paralelas multiplexadas sobre un solo socket UDP con búferes ampliados a 7 MiB y **RS-FEC adaptativo** que recupera pérdidas en redes Wi-Fi/móviles sin penalizar redes limpias). Mantiene respaldo automático WebRTC para equipos con v2.5 o anterior. |
+| Conexión por Internet (Mis equipos) | Motor **Tailscale (`tsnet`) embebido** dentro del binario (WireGuard P2P en espacio de usuario, sin permisos de administrador ni programas externos). Detecta en vivo si la ruta es directa o por relé DERP y siempre prefiere Wi-Fi local si están en la misma red. |
+| Transferencia (>2 TB) | TLS 1.3 (QUIC HTTP/3 en P2P) o HTTPS (TLS 1.2+ en LAN/Tailscale) con certificado propio verificado por huella SHA-256 y mTLS para Equipos de confianza. Protocolo v3 con **bloques adaptativos (8 MiB / 4 hilos en LAN; 1 MiB / 8 hilos en WAN)**, **compresión inteligente Zstd** al vuelo para archivos compresibles, **finalización en 1 RTT** para archivos pequeños, verificación **SHA-256 por bloque**, **reanudación persistente**, reconexión automática, chequeo de espacio libre y prevención de suspensión. |
+| Seguridad al recibir | Solo acepta si está en modo **Recibir**; por defecto pide confirmación (auto-aprueba reanudaciones de transferencias ya aceptadas y Equipos de confianza); ignora rutas con `..`, nombres reservados de Windows y nunca pisa archivos (agrega ` (1)`). |
+| Interfaz | Página local en `127.0.0.1:47611` con token; la ventana es WebView2 en Windows o navegador/app nativa en macOS. Nada de la interfaz sale del equipo. |
 | Una sola ventana | Si ya está abierto, el clic derecho y *Compartir* le mandan los archivos a esa ventana (`/api/open` en el puerto local, sin token pero sin aceptar peticiones de páginas web). |
-| Datos | `%AppData%\Pasalo` (ajustes, certificado, registro `pasalo.log`, estado de reanudación `resume/` y estado remoto `remote/`). |
+| Datos | `%AppData%\Pasalo` en Windows o `~/Library/Application Support/Pasalo` en macOS (ajustes, certificado, registro `pasalo.log`, estado de reanudación `resume/` y estado remoto `remote/`). |
 
 ## Compilar
 
@@ -73,7 +74,7 @@ si tienes el SDK de .NET, `build` lo recompila. Desde PowerShell 7: `pwsh -File 
 o, en Linux/macOS/WSL: `./build.sh`. Resultado: `dist/Pasalo.exe` (un solo archivo, sin instalador).
 
 ```bash
-go test -race ./...          # pruebas de envío, bloques, reanudación, corrupción, descubrimiento y seguridad
+go test -race ./...          # pruebas de envío, bloques, QUIC+FEC, reanudación, corrupción, descubrimiento y seguridad
 go run . --no-window         # modo prueba: imprime la dirección y el token de la interfaz
 ```
 
@@ -85,9 +86,12 @@ regenera `winres/icon.ico` y ejecuta `go run github.com/tc-hib/go-winres@latest 
 ```
 main.go            arranque, una sola copia, puertos y ciclo de vida remoto
 app.go             estado de la aplicación, espacio libre y control de suspensión
-peer.go            protocolo entre equipos (TLS, oferta, recepción/envío v1/v2)
-transfer_v2.go     motor >2 TB: bloques 8 MiB paralelos, SHA-256, reanudación y reconexión
-remote.go          Tailscale embebido (tsnet), login en navegador y descubrimiento remoto
+peer.go            protocolo entre equipos (TLS, oferta, recepción/envío v1/v2/v3)
+transfer_v2.go     motor >2 TB: bloques paralelos LAN/WAN, Zstd, 1-RTT, SHA-256, reanudación y reconexión
+p2p_code.go        código P2P corto sin cuentas, señalización cifrada AES-256-GCM y respaldo WebRTC
+p2p_quic.go        túnel directo ICE + QUIC HTTP/3 multi-conexión con TLS 1.3 / mTLS y búferes UDP ampliados
+p2p_fec.go         corrección adaptativa Reed-Solomon (RS-FEC) para redes WAN con pérdida de paquetes
+remote.go          Tailscale embebido (tsnet), login en navegador, descubrimiento remoto y diagnóstico de ruta
 discovery.go       búsqueda de equipos por UDP, IP manual y coordinación remota
 ui.go              servidor local de la interfaz (API, drag & drop, portapapeles, pausa/reanudar y eventos SSE)
 clipboard_*.go     lectura nativa del portapapeles de Windows (CF_HDROP para Ctrl+V) y apertura de carpetas
